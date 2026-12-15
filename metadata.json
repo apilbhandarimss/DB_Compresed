@@ -1,0 +1,6 @@
+{
+  "name": "VaultBank — Encrypted Question Bank",
+  "description": "Encrypted question-bank distribution pipeline with direct GitHub delivery, ephemeral ECDH key wrapping, 42-hour server-enforced sessions, and atomic IndexedDB caching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
