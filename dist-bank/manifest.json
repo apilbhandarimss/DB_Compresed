@@ -1,0 +1,15 @@
+{
+  "formatVersion": 1,
+  "bankVersion": "2026-12-15",
+  "algorithm": "AES-256-GCM",
+  "compression": "gzip",
+  "ivB64": "UBOgrD3pjFZMlBuv",
+  "aad": "vaultbank:v1|bank:2026-12-15|sha256:3c14920a079651de6e9aa977ccd0b86f6d4621f6cd6b401f17315df4ea608cdc|alg:AES-256-GCM",
+  "plaintextSha256": "3c14920a079651de6e9aa977ccd0b86f6d4621f6cd6b401f17315df4ea608cdc",
+  "ciphertextSha256": "2e14cd2ede711b6898616c67e3926a9af44457ab547510b172a079e4639746ea",
+  "plaintextBytes": 40377774,
+  "ciphertextBytes": 6862731,
+  "questionCount": 75147,
+  "releasedAt": "2026-12-15T17:04:56.206Z",
+  "encryptedFileName": "bank.enc"
+}
