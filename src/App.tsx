@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { AccessGate } from './components/AccessGate.tsx';
 import { QuestionCard } from './components/QuestionCard.tsx';
-import { bankManager, type DownloadProgress } from './lib/bankManager.ts';
+import { bankManager, normalizeSourceBaseUrl, type DownloadProgress } from './lib/bankManager.ts';
 import { computeServerSyncedRemainingSeconds } from './lib/cryptoClient.ts';
 import type { CachedBankRecord } from './lib/indexedDbManager.ts';
 import type {
@@ -304,10 +304,17 @@ export default function App() {
   async function handleSourceChange(e: FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
-    const cleaned = sourceInput.trim().replace(/\/+$/, '');
-    setSourceUrl(cleaned);
-    await refreshCacheStatus(cleaned);
-    setNoticeMsg(`Distribution source updated to ${cleaned}`);
+    setNoticeMsg(null);
+    try {
+      const normalized = normalizeSourceBaseUrl(sourceInput);
+      setSourceInput(normalized);
+      setSourceUrl(normalized);
+      await bankManager.fetchRemoteManifest(normalized);
+      await refreshCacheStatus(normalized);
+      setNoticeMsg(`Distribution source verified and updated to ${normalized}`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach manifest.json at source URL.');
+    }
   }
 
   async function handleAdminRevoke(e: FormEvent) {

@@ -85,14 +85,32 @@ class WorkerClient {
   }
 }
 
-function normalizeSourceBaseUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, '');
+export function normalizeSourceBaseUrl(url: string): string {
+  let trimmed = url.trim().replace(/\/+$/, '');
   if (!trimmed) throw new Error('Source URL cannot be empty.');
-  if (trimmed.startsWith('/demo-bank')) return trimmed;
+  if (trimmed.endsWith('/manifest.json')) {
+    trimmed = trimmed.slice(0, -'/manifest.json'.length).replace(/\/+$/, '');
+  }
+  if (trimmed.startsWith('/')) return trimmed;
+
   const parsed = new URL(trimmed);
   if (parsed.protocol !== 'https:') {
     throw new Error('GitHub distribution URL must use HTTPS.');
   }
+
+  // Convert standard GitHub web URLs (github.com/owner/repo[/tree/branch/path]) to raw.githubusercontent.com
+  if (parsed.hostname === 'github.com' || parsed.hostname === 'www.github.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      const [owner, repo, mode, branch, ...rest] = parts;
+      if ((mode === 'tree' || mode === 'blob') && branch) {
+        const subPath = rest.join('/');
+        return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}${subPath ? `/${subPath}` : ''}`;
+      }
+      return `https://raw.githubusercontent.com/${owner}/${repo}/main`;
+    }
+  }
+
   return trimmed;
 }
 
@@ -139,11 +157,22 @@ export class QuestionBankManager {
 
   async fetchRemoteManifest(sourceBaseUrl: string): Promise<BankManifest> {
     const base = normalizeSourceBaseUrl(sourceBaseUrl);
-    const resp = await fetch(`${base}/manifest.json`, {
-      cache: 'no-cache',
-    });
+    const manifestUrl = `${base}/manifest.json`;
+    let resp: Response;
+    try {
+      resp = await fetch(manifestUrl, {
+        cache: 'no-cache',
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Network/CORS error';
+      throw new Error(
+        `Failed to fetch manifest.json from "${manifestUrl}" (${detail}). Check the URL or switch to /demo-bank for the built-in preview bank.`,
+      );
+    }
     if (!resp.ok) {
-      throw new Error(`Failed to fetch manifest.json (${resp.status}).`);
+      throw new Error(
+        `Failed to fetch manifest.json from "${manifestUrl}" (HTTP ${resp.status}). Verify the URL points to the folder containing manifest.json (e.g. include /dist-bank if nested), or use /demo-bank.`,
+      );
     }
     const manifest = (await resp.json()) as BankManifest;
     if (!manifest.bankVersion || !manifest.ciphertextSha256 || !manifest.ivB64) {
