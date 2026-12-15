@@ -128,7 +128,17 @@ export function createVaultBankClient<T extends Record<string, unknown> = Record
   const apiBase = options.apiBaseUrl.replace(/\/+$/, '');
   const dbName = `vaultbank_sdk_${options.cacheNamespace || 'default'}_v1`;
 
-  let configuredGithubUrl = options.githubDatabaseUrl?.replace(/\/+$/, '') || '';
+  const cleanBaseUrl = (url: string): string => {
+    let cleaned = url.trim().replace(/\/+$/, '');
+    if (cleaned.endsWith('/manifest.json')) {
+      cleaned = cleaned.slice(0, -'/manifest.json'.length).replace(/\/+$/, '');
+    } else if (cleaned.endsWith('/bank.enc')) {
+      cleaned = cleaned.slice(0, -'/bank.enc'.length).replace(/\/+$/, '');
+    }
+    return cleaned;
+  };
+
+  let configuredGithubUrl = options.githubDatabaseUrl ? cleanBaseUrl(options.githubDatabaseUrl) : '';
   let sessionToken: string | null = null;
   let sessionInfo: VaultSessionInfo | null = null;
   let records: T[] = [];
@@ -192,13 +202,13 @@ export function createVaultBankClient<T extends Record<string, unknown> = Record
     if (!cfg.defaultDatabaseUrl) {
       throw new Error('No GitHub database URL configured on server or client.');
     }
-    configuredGithubUrl = cfg.defaultDatabaseUrl.replace(/\/+$/, '');
+    configuredGithubUrl = cleanBaseUrl(cfg.defaultDatabaseUrl);
     return configuredGithubUrl;
   }
 
   return {
     setGithubDatabaseUrl(url: string): void {
-      configuredGithubUrl = url.replace(/\/+$/, '');
+      configuredGithubUrl = cleanBaseUrl(url);
     },
 
     async getPipelineConfig(): Promise<PipelineConfigResponse> {

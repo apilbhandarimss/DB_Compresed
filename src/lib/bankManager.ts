@@ -90,6 +90,8 @@ export function normalizeSourceBaseUrl(url: string): string {
   if (!trimmed) throw new Error('Source URL cannot be empty.');
   if (trimmed.endsWith('/manifest.json')) {
     trimmed = trimmed.slice(0, -'/manifest.json'.length).replace(/\/+$/, '');
+  } else if (trimmed.endsWith('/bank.enc')) {
+    trimmed = trimmed.slice(0, -'/bank.enc'.length).replace(/\/+$/, '');
   }
   if (trimmed.startsWith('/')) return trimmed;
 

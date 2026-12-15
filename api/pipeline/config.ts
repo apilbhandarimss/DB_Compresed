@@ -17,28 +17,41 @@ export interface DatabaseSourceDescriptor {
   githubUrl: string;
 }
 
+function cleanDatabaseUrl(url: string): string {
+  return url
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/(?:manifest\.json|bank\.enc)$/, '');
+}
+
 function parseConfiguredDatabases(): DatabaseSourceDescriptor[] {
   const raw = process.env.GITHUB_DATABASES_JSON?.trim();
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as Record<string, string> | DatabaseSourceDescriptor[];
       if (Array.isArray(parsed)) {
-        return parsed.filter(
-          (entry) => entry && typeof entry.id === 'string' && typeof entry.githubUrl === 'string',
-        );
+        return parsed
+          .filter(
+            (entry) => entry && typeof entry.id === 'string' && typeof entry.githubUrl === 'string',
+          )
+          .map((entry) => ({ id: entry.id, githubUrl: cleanDatabaseUrl(entry.githubUrl) }));
       }
       if (parsed && typeof parsed === 'object') {
-        return Object.entries(parsed).map(([id, githubUrl]) => ({ id, githubUrl }));
+        return Object.entries(parsed).map(([id, githubUrl]) => ({
+          id,
+          githubUrl: cleanDatabaseUrl(githubUrl),
+        }));
       }
     } catch {
       return [];
     }
   }
 
-  const singleUrl =
+  const singleUrl = cleanDatabaseUrl(
     process.env.GITHUB_BANK_URL?.trim() ||
-    process.env.VITE_GITHUB_BANK_BASE_URL?.trim() ||
-    (process.env.VERCEL !== '1' ? '/demo-bank' : '');
+      process.env.VITE_GITHUB_BANK_BASE_URL?.trim() ||
+      (process.env.VERCEL !== '1' ? '/demo-bank' : ''),
+  );
 
   return singleUrl ? [{ id: 'default', githubUrl: singleUrl }] : [];
 }

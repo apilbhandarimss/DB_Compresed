@@ -25,10 +25,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (req.method === 'GET') {
     const passphraseConfigured = await isPassphraseConfigured();
     const masterKeyConfigured = isMasterKeyConfigured();
-    const defaultSourceUrl =
+    const rawSourceUrl =
       process.env.GITHUB_BANK_URL?.trim() ||
       process.env.VITE_GITHUB_BANK_BASE_URL?.trim() ||
       (process.env.VERCEL !== '1' ? '/demo-bank' : '');
+    const defaultSourceUrl = rawSourceUrl
+      .replace(/\/+$/, '')
+      .replace(/\/(?:manifest\.json|bank\.enc)$/, '');
 
     const response: SetupStatusResponse = {
       passphraseConfigured,

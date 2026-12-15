@@ -61,10 +61,10 @@ export default function App() {
   const [section, setSection] = useState<WorkspaceSection>('bank');
   const [setupStatus, setSetupStatus] = useState<SetupStatusResponse | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string>(
-    import.meta.env.VITE_GITHUB_BANK_BASE_URL || '/demo-bank',
+    normalizeSourceBaseUrl(import.meta.env.VITE_GITHUB_BANK_BASE_URL || '/demo-bank'),
   );
   const [sourceInput, setSourceInput] = useState<string>(
-    import.meta.env.VITE_GITHUB_BANK_BASE_URL || '/demo-bank',
+    normalizeSourceBaseUrl(import.meta.env.VITE_GITHUB_BANK_BASE_URL || '/demo-bank'),
   );
 
   const [cacheStats, setCacheStats] = useState<CacheStats>(EMPTY_CACHE_STATS);
@@ -119,8 +119,9 @@ export default function App() {
         const status = await bankManager.fetchSetupStatus();
         if (!active) return;
         setSetupStatus(status);
-        const resolvedUrl =
-          import.meta.env.VITE_GITHUB_BANK_BASE_URL || status.defaultSourceUrl || '/demo-bank';
+        const resolvedUrl = normalizeSourceBaseUrl(
+          import.meta.env.VITE_GITHUB_BANK_BASE_URL || status.defaultSourceUrl || '/demo-bank',
+        );
         setSourceUrl(resolvedUrl);
         setSourceInput(resolvedUrl);
         await refreshCacheStatus(resolvedUrl);
