@@ -13,14 +13,16 @@ export interface QuestionOption {
 
 export interface QuestionRecord {
   id: string | number;
+  exam?: string;
   question: string;
   options: Array<string | QuestionOption>;
-  answer: string | number | string[];
+  answer?: string | number | string[];
   solution?: string;
   subject: string;
   chapter: string;
-  difficulty: DifficultyLevel;
-  language: string;
+  chapter_no?: string;
+  difficulty?: DifficultyLevel;
+  language?: string;
   image?: string;
   svg?: string;
   /** Preserves any additional fields produced by the Python processing pipeline */

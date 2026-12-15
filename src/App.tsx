@@ -86,6 +86,7 @@ export default function App() {
   const [facets, setFacets] = useState<WorkerFacets | null>(null);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
   const [search, setSearch] = useState('');
+  const [exam, setExam] = useState('all');
   const [subject, setSubject] = useState('all');
   const [chapter, setChapter] = useState('all');
   const [difficulty, setDifficulty] = useState('all');
@@ -164,6 +165,7 @@ export default function App() {
     bankManager
       .queryQuestions({
         search,
+        exam,
         subject,
         chapter,
         difficulty,
@@ -180,7 +182,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [phase, facets, search, subject, chapter, difficulty, language, page]);
+  }, [phase, facets, search, exam, subject, chapter, difficulty, language, page]);
 
   async function handleClaimInitialPassphrase(passphrase: string, label: string) {
     const res = await bankManager.claimInitialPassphrase(passphrase, label);
@@ -559,48 +561,91 @@ export default function App() {
             </div>
           </section>
 
-          {/* Subject Facets when Unlocked */}
+          {/* Exam & Subject Facets when Unlocked */}
           {phase === 'unlocked' && facets && (
-            <section className="rounded-xl border border-slate-200 bg-white p-5">
-              <h2 className="text-sm font-semibold text-slate-900">Subjects</h2>
-              <div className="mt-3 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubject('all');
-                    setChapter('all');
-                    setPage(1);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    subject === 'all'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <span>All Subjects</span>
-                  <span className="font-mono tabular-nums">{facets.totalQuestions}</span>
-                </button>
-                {facets.subjects.map((subj) => (
+            <>
+              {facets.exams.length > 0 && (
+                <section className="rounded-xl border border-slate-200 bg-white p-5">
+                  <h2 className="text-sm font-semibold text-slate-900">Exams</h2>
+                  <div className="mt-3 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExam('all');
+                        setPage(1);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        exam === 'all'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>All Exams</span>
+                      <span className="font-mono tabular-nums">{facets.totalQuestions}</span>
+                    </button>
+                    {facets.exams.map((ex) => (
+                      <button
+                        key={ex.name}
+                        type="button"
+                        onClick={() => {
+                          setExam(ex.name);
+                          setPage(1);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium uppercase transition-colors ${
+                          exam === ex.name
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="truncate">{ex.name}</span>
+                        <span className="font-mono tabular-nums">{ex.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5">
+                <h2 className="text-sm font-semibold text-slate-900">Subjects</h2>
+                <div className="mt-3 space-y-1">
                   <button
-                    key={subj.name}
                     type="button"
                     onClick={() => {
-                      setSubject(subj.name);
+                      setSubject('all');
                       setChapter('all');
                       setPage(1);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      subject === subj.name
+                      subject === 'all'
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="truncate">{subj.name}</span>
-                    <span className="font-mono tabular-nums">{subj.count}</span>
+                    <span>All Subjects</span>
+                    <span className="font-mono tabular-nums">{facets.totalQuestions}</span>
                   </button>
-                ))}
-              </div>
-            </section>
+                  {facets.subjects.map((subj) => (
+                    <button
+                      key={subj.name}
+                      type="button"
+                      onClick={() => {
+                        setSubject(subj.name);
+                        setChapter('all');
+                        setPage(1);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium capitalize transition-colors ${
+                        subject === subj.name
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="truncate">{subj.name}</span>
+                      <span className="font-mono tabular-nums">{subj.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </>
           )}
         </aside>
 

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { normalizeBankPayload } from '../src/shared/bankNormalizer.ts';
 import {
   AES_KEY_BYTES,
   BANK_CIPHER_ALGORITHM,
@@ -14,6 +15,7 @@ import { loadMasterKeyFromEnvOrFile } from './encrypt-bank.ts';
 
 export interface VerifyDecryptResult {
   plaintextJson: Buffer;
+  rawPayload: unknown;
   questions: QuestionRecord[];
   manifest: BankManifest;
 }
@@ -77,21 +79,16 @@ export function decryptAndVerifyBankBuffer(
     throw new Error(`Plaintext SHA-256 mismatch: expected ${manifest.plaintextSha256}, got ${actualPlainSha}`);
   }
 
-  const parsed = JSON.parse(plaintextJson.toString('utf8')) as
-    | QuestionRecord[]
-    | { questions: QuestionRecord[] };
+  const rawPayload = JSON.parse(plaintextJson.toString('utf8')) as unknown;
+  const questions = normalizeBankPayload(rawPayload);
 
-  const questions = Array.isArray(parsed) ? parsed : parsed.questions;
-  if (!Array.isArray(questions)) {
-    throw new Error('Decrypted JSON does not contain a valid question array.');
-  }
   if (questions.length !== manifest.questionCount) {
     throw new Error(
       `Question count mismatch: manifest states ${manifest.questionCount}, found ${questions.length}`,
     );
   }
 
-  return { plaintextJson, questions, manifest };
+  return { plaintextJson, rawPayload, questions, manifest };
 }
 
 function parseCliArgs(argv: string[]): Record<string, string> {

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { normalizeBankPayload } from '../src/shared/bankNormalizer.ts';
 import {
   AES_KEY_BYTES,
   BANK_CIPHER_ALGORITHM,
@@ -48,17 +49,7 @@ export function encryptBankBuffer(options: EncryptBankOptions): EncryptBankResul
   let parsedCount = options.questionCount;
   if (parsedCount === undefined) {
     const parsed = JSON.parse(plaintextJson.toString('utf8')) as unknown;
-    if (Array.isArray(parsed)) {
-      parsedCount = parsed.length;
-    } else if (
-      parsed &&
-      typeof parsed === 'object' &&
-      Array.isArray((parsed as { questions?: unknown[] }).questions)
-    ) {
-      parsedCount = (parsed as { questions: unknown[] }).questions.length;
-    } else {
-      throw new Error('Input JSON must be an array of questions or { questions: [...] }.');
-    }
+    parsedCount = normalizeBankPayload(parsed).length;
   }
 
   const plaintextSha256 = crypto.createHash('sha256').update(plaintextJson).digest('hex');

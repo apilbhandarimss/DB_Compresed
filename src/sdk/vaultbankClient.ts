@@ -56,6 +56,7 @@ export interface PipelineConfigResponse {
 }
 
 export interface DatabaseQueryOptions {
+  exam?: string;
   subject?: string;
   chapter?: string;
   difficulty?: string;
@@ -63,6 +64,36 @@ export interface DatabaseQueryOptions {
   search?: string;
   offset?: number;
   limit?: number;
+}
+
+function flattenBankJson<T extends Record<string, unknown>>(parsed: unknown): T[] {
+  const isObjArray = (v: unknown): v is T[] =>
+    Array.isArray(v) && (v.length === 0 || (typeof v[0] === 'object' && v[0] !== null));
+
+  if (isObjArray(parsed)) return parsed;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid decrypted database JSON structure.');
+  }
+  const root = parsed as Record<string, unknown>;
+  if (isObjArray(root.questions)) return root.questions;
+
+  const flat: T[] = [];
+  for (const [topKey, topVal] of Object.entries(root)) {
+    if (isObjArray(topVal)) {
+      for (const item of topVal) {
+        flat.push({ subject: topKey, ...item });
+      }
+    } else if (topVal && typeof topVal === 'object' && !Array.isArray(topVal)) {
+      for (const [subKey, subVal] of Object.entries(topVal as Record<string, unknown>)) {
+        if (isObjArray(subVal)) {
+          for (const item of subVal) {
+            flat.push({ exam: topKey, subject: subKey, ...item });
+          }
+        }
+      }
+    }
+  }
+  return flat;
 }
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -237,7 +268,12 @@ export function createVaultBankClient<T extends Record<string, unknown> = Record
       return data.session;
     },
 
-    async unlockDatabase(): Promise<{ records: T[]; manifest: RemoteDatabaseManifest; session: VaultSessionInfo }> {
+    async unlockDatabase(): Promise<{
+      records: T[];
+      rawPayload: unknown;
+      manifest: RemoteDatabaseManifest;
+      session: VaultSessionInfo;
+    }> {
       if (!sessionToken) throw new Error('Call authenticate(userId, passphrase) before unlockDatabase().');
 
       const { manifest } = await this.syncDatabase();
@@ -352,22 +388,23 @@ export function createVaultBankClient<T extends Record<string, unknown> = Record
         throw new Error('Plaintext SHA-256 integrity check failed.');
       }
 
-      const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as T[] | { questions: T[] };
-      records = Array.isArray(parsed) ? parsed : parsed.questions;
+      const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as unknown;
+      records = flattenBankJson<T>(parsed);
       loadedManifest = cached.manifest;
 
-      return { records, manifest: loadedManifest, session: sessionInfo };
+      return { records, rawPayload: parsed, manifest: loadedManifest, session: sessionInfo };
     },
 
     query(opts: DatabaseQueryOptions = {}): { items: T[]; total: number } {
       const q = opts.search?.trim().toLowerCase() || '';
       const filtered = records.filter((item) => {
+        if (opts.exam && item.exam !== opts.exam) return false;
         if (opts.subject && item.subject !== opts.subject) return false;
         if (opts.chapter && item.chapter !== opts.chapter) return false;
         if (opts.difficulty && item.difficulty !== opts.difficulty) return false;
         if (opts.language && item.language !== opts.language) return false;
         if (q) {
-          const text = `${String(item.id || '')} ${String(item.question || '')} ${String(item.chapter || '')}`.toLowerCase();
+          const text = `${String(item.id || '')} ${String(item.exam || '')} ${String(item.question || '')} ${String(item.chapter_no || '')} ${String(item.chapter || '')}`.toLowerCase();
           if (!text.includes(q)) return false;
         }
         return true;

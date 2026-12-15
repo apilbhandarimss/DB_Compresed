@@ -1,8 +1,10 @@
+import { normalizeBankPayload } from '../shared/bankNormalizer.ts';
 import { buildBankAad } from '../shared/crypto-constants.ts';
 import type { BankManifest, QuestionRecord } from '../shared/types.ts';
 
 export interface WorkerFacets {
   totalQuestions: number;
+  exams: Array<{ name: string; count: number }>;
   subjects: Array<{ name: string; count: number }>;
   chaptersBySubject: Record<string, string[]>;
   difficulties: string[];
@@ -11,6 +13,7 @@ export interface WorkerFacets {
 
 export interface QueryFilters {
   search: string;
+  exam: string;
   subject: string;
   chapter: string;
   difficulty: string;
@@ -75,6 +78,7 @@ async function decompressGzip(compressedBytes: ArrayBuffer): Promise<ArrayBuffer
 }
 
 function buildFacets(questions: QuestionRecord[]): WorkerFacets {
+  const examCounts = new Map<string, number>();
   const subjectCounts = new Map<string, number>();
   const chapterSets = new Map<string, Set<string>>();
   const difficultySet = new Set<string>();
@@ -82,6 +86,9 @@ function buildFacets(questions: QuestionRecord[]): WorkerFacets {
 
   for (let i = 0; i < questions.length; i += 1) {
     const q = questions[i];
+    if (q.exam) {
+      examCounts.set(q.exam, (examCounts.get(q.exam) || 0) + 1);
+    }
     const subj = String(q.subject || 'Uncategorized');
     const chap = String(q.chapter || 'General');
     subjectCounts.set(subj, (subjectCounts.get(subj) || 0) + 1);
@@ -97,6 +104,10 @@ function buildFacets(questions: QuestionRecord[]): WorkerFacets {
     if (q.language) languageSet.add(String(q.language));
   }
 
+  const exams = [...examCounts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
   const subjects = [...subjectCounts.entries()]
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
@@ -108,6 +119,7 @@ function buildFacets(questions: QuestionRecord[]): WorkerFacets {
 
   return {
     totalQuestions: questions.length,
+    exams,
     subjects,
     chaptersBySubject,
     difficulties: [...difficultySet].sort(),
@@ -121,6 +133,9 @@ function queryQuestions(filters: QueryFilters): QueryResult {
 
   for (let i = 0; i < inMemoryQuestions.length; i += 1) {
     const q = inMemoryQuestions[i];
+    if (filters.exam && filters.exam !== 'all' && String(q.exam || '') !== filters.exam) {
+      continue;
+    }
     if (filters.subject && filters.subject !== 'all' && String(q.subject) !== filters.subject) {
       continue;
     }
@@ -130,15 +145,15 @@ function queryQuestions(filters: QueryFilters): QueryResult {
     if (
       filters.difficulty &&
       filters.difficulty !== 'all' &&
-      String(q.difficulty).toLowerCase() !== filters.difficulty.toLowerCase()
+      String(q.difficulty || '').toLowerCase() !== filters.difficulty.toLowerCase()
     ) {
       continue;
     }
-    if (filters.language && filters.language !== 'all' && String(q.language) !== filters.language) {
+    if (filters.language && filters.language !== 'all' && String(q.language || '') !== filters.language) {
       continue;
     }
     if (searchLower) {
-      const hay = `${q.id} ${q.question} ${q.subject} ${q.chapter}`.toLowerCase();
+      const hay = `${q.id} ${q.exam || ''} ${q.question} ${q.subject} ${q.chapter_no || ''} ${q.chapter}`.toLowerCase();
       if (!hay.includes(searchLower)) continue;
     }
     matched.push(q);
@@ -207,12 +222,8 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       }
 
       const jsonText = new TextDecoder().decode(plaintextBuffer);
-      const parsed = JSON.parse(jsonText) as QuestionRecord[] | { questions: QuestionRecord[] };
-      const questions = Array.isArray(parsed) ? parsed : parsed.questions;
-
-      if (!Array.isArray(questions)) {
-        throw new Error('Decrypted payload is not a valid question array.');
-      }
+      const parsed = JSON.parse(jsonText) as unknown;
+      const questions = normalizeBankPayload(parsed);
 
       inMemoryQuestions = questions;
       inMemoryFacets = buildFacets(questions);

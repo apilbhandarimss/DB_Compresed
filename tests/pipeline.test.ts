@@ -15,13 +15,14 @@ import {
 } from '../api/_lib/auth.ts';
 import type { ApiRequest, ApiResponse } from '../api/_lib/http.ts';
 import { sessionStore } from '../api/_lib/store.ts';
+import { normalizeBankPayload } from '../src/shared/bankNormalizer.ts';
 import {
   AES_KEY_BITS,
   ECDH_CURVE,
   HKDF_HASH,
   SESSION_TTL_MS,
 } from '../src/shared/crypto-constants.ts';
-import { SAMPLE_QUESTION_BANK } from '../src/shared/sample-bank-data.ts';
+import { SAMPLE_QUESTION_BANK_PAYLOAD } from '../src/shared/sample-bank-data.ts';
 import type { KeyAuthorizeResponse } from '../src/shared/types.ts';
 import { encryptBankBuffer } from '../tools/encrypt-bank.ts';
 import { decryptAndVerifyBankBuffer } from '../tools/verify-decrypt-bank.ts';
@@ -65,9 +66,10 @@ function mockApiCall(
   return { req, res, result: () => ({ statusCode, jsonBody }) };
 }
 
-test('AES-256-GCM encryption & verification round-trip preserves exact question schema (gzip and uncompressed)', () => {
+test('AES-256-GCM encryption & verification round-trip preserves exact nested question schema (gzip and uncompressed)', () => {
   const masterKey = crypto.randomBytes(32);
-  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK), 'utf8');
+  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8');
+  const expectedNormalized = normalizeBankPayload(SAMPLE_QUESTION_BANK_PAYLOAD);
 
   for (const compression of ['gzip', 'none'] as const) {
     const { ciphertextWithTag, manifest } = encryptBankBuffer({
@@ -78,16 +80,20 @@ test('AES-256-GCM encryption & verification round-trip preserves exact question 
     });
 
     assert.equal(manifest.algorithm, 'AES-256-GCM');
-    assert.equal(manifest.questionCount, SAMPLE_QUESTION_BANK.length);
+    assert.equal(manifest.questionCount, expectedNormalized.length);
 
     const verified = decryptAndVerifyBankBuffer(ciphertextWithTag, manifest, masterKey);
-    assert.deepEqual(verified.questions, SAMPLE_QUESTION_BANK);
+    assert.deepEqual(verified.rawPayload, SAMPLE_QUESTION_BANK_PAYLOAD);
+    assert.equal(verified.questions[0].exam, 'ioe');
+    assert.equal(verified.questions[0].subject, 'mathematics');
+    assert.equal(verified.questions[0].chapter_no, '1.1');
+    assert.equal(verified.questions[0].id, '59227ad00581');
   }
 });
 
 test('Corrupted ciphertext, altered auth tag, and tampered manifest AAD are strictly rejected', () => {
   const masterKey = crypto.randomBytes(32);
-  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK), 'utf8');
+  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8');
   const { ciphertextWithTag, manifest } = encryptBankBuffer({
     plaintextJson,
     masterKey,
@@ -121,7 +127,7 @@ test('Ephemeral ECDH + HKDF key-wrapping delivers non-extractable Web Crypto key
     { id: 'test-cohort', hash: hashScryptSecret(passphrase) },
   ]);
 
-  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK), 'utf8');
+  const plaintextJson = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8');
   const { ciphertextWithTag, manifest } = encryptBankBuffer({
     plaintextJson,
     masterKey,
@@ -219,8 +225,8 @@ test('Ephemeral ECDH + HKDF key-wrapping delivers non-extractable Web Crypto key
     ciphertextWithTag,
   );
   const uncompressed = zlib.gunzipSync(Buffer.from(decryptedBuf));
-  const decodedQuestions = JSON.parse(uncompressed.toString('utf8'));
-  assert.deepEqual(decodedQuestions, SAMPLE_QUESTION_BANK);
+  const decodedPayload = JSON.parse(uncompressed.toString('utf8'));
+  assert.deepEqual(decodedPayload, SAMPLE_QUESTION_BANK_PAYLOAD);
 });
 
 test('42-hour server expiration, renewal rotation, and admin revocation are enforced', async () => {
@@ -306,11 +312,16 @@ test('Pipeline config endpoint exposes GitHub database link without secrets and 
   assert.ok(body.protocol.compression.includes('gzip'));
   assert.equal(JSON.stringify(body).includes(process.env.BANK_MASTER_KEY_B64), false);
 
-  // Verify gzip compression significantly reduces ciphertext size on repetitive JSON
-  const expanded = Buffer.from(
-    JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ ...SAMPLE_QUESTION_BANK[i % SAMPLE_QUESTION_BANK.length], id: `Q-${i}` }))),
-    'utf8',
-  );
+  // Verify gzip compression significantly reduces ciphertext size on repetitive nested JSON
+  const expandedPayload = {
+    ioe: {
+      mathematics: Array.from({ length: 20 }, (_, i) => ({
+        ...SAMPLE_QUESTION_BANK_PAYLOAD.ioe.mathematics[0],
+        id: `Q-${i}`,
+      })),
+    },
+  };
+  const expanded = Buffer.from(JSON.stringify(expandedPayload), 'utf8');
   const masterKey = Buffer.from(process.env.BANK_MASTER_KEY_B64, 'base64');
   const compressed = encryptBankBuffer({
     plaintextJson: expanded,

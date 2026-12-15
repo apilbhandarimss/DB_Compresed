@@ -11,7 +11,7 @@ import sessionValidateHandler from './api/session/validate.ts';
 import setupStatusHandler from './api/setup/status.ts';
 import { getMasterKeyForBankVersion, setLocalPreviewDemoMasterKey } from './api/_lib/keywrap.ts';
 import type { ApiRequest, ApiResponse } from './api/_lib/http.ts';
-import { SAMPLE_QUESTION_BANK } from './src/shared/sample-bank-data.ts';
+import { SAMPLE_QUESTION_BANK_PAYLOAD } from './src/shared/sample-bank-data.ts';
 import { encryptBankBuffer } from './tools/encrypt-bank.ts';
 
 dotenv.config();
@@ -46,7 +46,7 @@ async function startServer(): Promise<void> {
     setLocalPreviewDemoMasterKey(masterKey);
   }
   const { ciphertextWithTag, manifest } = encryptBankBuffer({
-    plaintextJson: Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK), 'utf8'),
+    plaintextJson: Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8'),
     masterKey,
     bankVersion: demoVersion,
     compression: 'gzip',
