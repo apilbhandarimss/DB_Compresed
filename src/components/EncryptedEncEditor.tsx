@@ -62,7 +62,13 @@ interface EncryptedEncEditorProps {
   repoFiles: RepoTreeItem[];
   fileContents: Record<string, string>;
   stagedChanges: Record<string, RepoChangeInput>;
+  committing?: boolean;
+  commitGeneration?: number;
   onStageVerifiedFiles: (changes: RepoChangeInput[], notice: string) => void;
+  onAutoStageVerifiedFiles?: (changes: RepoChangeInput[], notice: string) => void;
+  onDirtyStateChange?: (dirty: boolean, summary: string | null) => void;
+  onCommitNow?: (message: string) => Promise<void>;
+  onOpenHistory?: () => void;
   onCommittedToGithub: (notice: string) => Promise<void>;
   onOpenSqlWithDecrypted?: (data: {
     encPath: string;
@@ -127,7 +133,13 @@ export function EncryptedEncEditor({
   repoFiles,
   fileContents,
   stagedChanges,
+  committing = false,
+  commitGeneration = 0,
   onStageVerifiedFiles,
+  onAutoStageVerifiedFiles,
+  onDirtyStateChange,
+  onCommitNow,
+  onOpenHistory,
   onCommittedToGithub,
   onOpenSqlWithDecrypted,
 }: EncryptedEncEditorProps) {
@@ -222,6 +234,11 @@ export function EncryptedEncEditor({
   }, [encPath]);
 
   useEffect(() => {
+    setDirtyStats({ added: 0, edited: 0, deleted: 0 });
+    setOriginalRawText((cur) => (editMode === 'raw' ? editedRawText : cur));
+  }, [commitGeneration]);
+
+  useEffect(() => {
     return () => {
       setMasterKeyB64('');
       setReencryptKeyB64('');
@@ -233,6 +250,76 @@ export function EncryptedEncEditor({
   function invalidateVerification() {
     setReencryptedBundle(null);
     setRoundTripVerify(null);
+  }
+
+  async function tryAutoEncryptAndStage(opts: {
+    plaintextJsonText: string;
+    summaryLabel: string;
+    defaultCommitMsg: string;
+  }) {
+    const keyToUse = reencryptKeyB64.trim() || masterKeyB64.trim();
+    if (!keyToUse) return;
+    if (opts.plaintextJsonText.length > 5_000_000) {
+      setStatusMsg(
+        `${opts.summaryLabel} Large payload — click "Re-Encrypt & Test Decrypt" in Step 3 when finished editing.`,
+      );
+      return;
+    }
+
+    try {
+      const targetVer = nextVersion.trim() || new Date().toISOString().slice(0, 10);
+      const bundle = await encryptBankClientSide({
+        plaintextJsonText: opts.plaintextJsonText,
+        masterKeyB64: keyToUse,
+        bankVersion: targetVer,
+        compression,
+        encryptedFileName: getFileName(encPath) || 'bank.enc',
+        allowAnyPayload: true,
+      });
+
+      const verify = await verifyEncryptedBankRoundTrip({
+        bundle,
+        masterKeyB64: keyToUse,
+        expectedPlaintextText: opts.plaintextJsonText,
+        allowAnyPayload: true,
+      });
+
+      setReencryptedBundle(bundle);
+      setRoundTripVerify(verify);
+      setCommitMessage(opts.defaultCommitMsg);
+
+      if (bundle.ciphertextBase64.length <= 2_800_000 && onAutoStageVerifiedFiles) {
+        onAutoStageVerifiedFiles(
+          [
+            {
+              path: encPath,
+              action: 'upsert',
+              content: bundle.ciphertextBase64,
+              encoding: 'base64',
+            },
+            {
+              path: manifestPath,
+              action: 'upsert',
+              content: bundle.manifestJsonText,
+              encoding: 'utf8',
+            },
+          ],
+          `${opts.summaryLabel} Decrypt-verified & staged ${encPath} + ${manifestPath} for Git commit.`,
+        );
+        setStatusMsg(
+          `${opts.summaryLabel} Re-encrypted, decrypt-verified & staged for commit.`,
+        );
+      } else {
+        setStatusMsg(
+          `${opts.summaryLabel} Re-encrypted (${formatBytes(verify.ciphertextBytes)}) & decrypt-verified.`,
+        );
+      }
+    } catch (err) {
+      invalidateVerification();
+      setStatusMsg(
+        `${opts.summaryLabel} Saved in memory (re-encrypt when ready: ${err instanceof Error ? err.message : 'verification pending'}).`,
+      );
+    }
   }
 
   function handleApplyEnvSnippet(text: string) {
@@ -547,6 +634,11 @@ export function EncryptedEncEditor({
     }
     setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
     invalidateVerification();
+    void tryAutoEncryptAndStage({
+      plaintextJsonText: JSON.stringify(nextPayload),
+      summaryLabel: `Updated "${col}" on row #${rowIndex + 1}.`,
+      defaultCommitMsg: `vault: update ${col} in ${encPath}`,
+    });
   }
 
   function handleAutoTableAddRow() {
@@ -570,6 +662,11 @@ export function EncryptedEncEditor({
     }
     setDirtyStats((s) => ({ ...s, added: s.added + 1 }));
     invalidateVerification();
+    void tryAutoEncryptAndStage({
+      plaintextJsonText: JSON.stringify(nextPayload),
+      summaryLabel: `Added new row.`,
+      defaultCommitMsg: `vault: add row to ${encPath}`,
+    });
   }
 
   function handleAutoTableAddColumn(columnName: string) {
@@ -578,6 +675,11 @@ export function EncryptedEncEditor({
     setRawPayload(nextPayload);
     setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
     invalidateVerification();
+    void tryAutoEncryptAndStage({
+      plaintextJsonText: JSON.stringify(nextPayload),
+      summaryLabel: `Added column "${columnName}".`,
+      defaultCommitMsg: `vault: add column ${columnName} in ${encPath}`,
+    });
   }
 
   function handleAutoTableDeleteRow(rowIndex: number) {
@@ -593,6 +695,11 @@ export function EncryptedEncEditor({
     }
     setDirtyStats((s) => ({ ...s, deleted: s.deleted + 1 }));
     invalidateVerification();
+    void tryAutoEncryptAndStage({
+      plaintextJsonText: JSON.stringify(nextPayload),
+      summaryLabel: `Deleted row #${rowIndex + 1}.`,
+      defaultCommitMsg: `vault: delete row in ${encPath}`,
+    });
   }
 
   function handleLoadQuestionsView() {
@@ -617,28 +724,46 @@ export function EncryptedEncEditor({
       existingIdx >= 0
         ? [...questions.slice(0, existingIdx), nextQ, ...questions.slice(existingIdx + 1)]
         : [nextQ, ...questions];
+    const nextPayload = rebuildRawPayload(nextQuestions, schemaMode);
     setQuestions(nextQuestions);
-    setRawPayload(rebuildRawPayload(nextQuestions, schemaMode));
+    setRawPayload(nextPayload);
 
     if (existingIdx >= 0) {
       setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
-      setStatusMsg(`Updated question "${targetId}" in memory. Click "Re-Encrypt & Test Decrypt" when ready.`);
+      invalidateVerification();
+      await tryAutoEncryptAndStage({
+        plaintextJsonText: JSON.stringify(nextPayload),
+        summaryLabel: `Updated question "${targetId}".`,
+        defaultCommitMsg: `vault: update question ${targetId} in ${encPath}`,
+      });
     } else {
       setDirtyStats((s) => ({ ...s, added: s.added + 1 }));
+      setSearchQuery('');
+      setExamFilter('all');
+      setSubjectFilter('all');
       setPage(1);
-      setStatusMsg(`Added new question "${targetId}" in memory. Click "Re-Encrypt & Test Decrypt" when ready.`);
+      invalidateVerification();
+      await tryAutoEncryptAndStage({
+        plaintextJsonText: JSON.stringify(nextPayload),
+        summaryLabel: `Added question "${targetId}".`,
+        defaultCommitMsg: `vault: add question ${targetId} to ${encPath}`,
+      });
     }
-    invalidateVerification();
   }
 
   function handleDeleteQuestion(q: QuestionRecord) {
     const targetId = String(q.id);
     const nextQuestions = questions.filter((item) => String(item.id) !== targetId);
+    const nextPayload = rebuildRawPayload(nextQuestions, schemaMode);
     setQuestions(nextQuestions);
-    setRawPayload(rebuildRawPayload(nextQuestions, schemaMode));
+    setRawPayload(nextPayload);
     setDirtyStats((s) => ({ ...s, deleted: s.deleted + 1 }));
     invalidateVerification();
-    setStatusMsg(`Deleted question "${targetId}" from memory. Re-encrypt & test decrypt before pushing.`);
+    void tryAutoEncryptAndStage({
+      plaintextJsonText: JSON.stringify(nextPayload),
+      summaryLabel: `Deleted question "${targetId}".`,
+      defaultCommitMsg: `vault: delete question ${targetId} from ${encPath}`,
+    });
   }
 
   function buildPlaintextForEncrypt(): string {
@@ -662,14 +787,13 @@ export function EncryptedEncEditor({
     }
 
     const plaintextJsonText = buildPlaintextForEncrypt();
-    const isGeneric = editMode !== 'questions';
     const bundle = await encryptBankClientSide({
       plaintextJsonText,
       masterKeyB64: keyToUse,
       bankVersion: nextVersion.trim() || new Date().toISOString().slice(0, 10),
       compression,
       encryptedFileName: getFileName(encPath) || 'bank.enc',
-      allowAnyPayload: isGeneric,
+      allowAnyPayload: true,
     });
 
     // Mandatory immediate decrypt verification before pushing or downloading
@@ -677,7 +801,7 @@ export function EncryptedEncEditor({
       bundle,
       masterKeyB64: keyToUse,
       expectedPlaintextText: plaintextJsonText,
-      allowAnyPayload: isGeneric,
+      allowAnyPayload: true,
     });
 
     setReencryptedBundle(bundle);
@@ -887,6 +1011,72 @@ export function EncryptedEncEditor({
       ? dirtyStats.added > 0 || dirtyStats.edited > 0 || dirtyStats.deleted > 0
       : editedRawText !== originalRawText;
 
+  const isStagedForEnc = Boolean(stagedChanges[encPath]);
+
+  useEffect(() => {
+    const summary = hasChanges
+      ? `+${dirtyStats.added} / ~${dirtyStats.edited} / -${dirtyStats.deleted}`
+      : null;
+    onDirtyStateChange?.(Boolean(decryptedManifest && hasChanges), summary);
+  }, [decryptedManifest, hasChanges, dirtyStats.added, dirtyStats.edited, dirtyStats.deleted]);
+
+  async function handleOneClickEncryptAndCommit() {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const { bundle, verify } =
+        reencryptedBundle && roundTripVerify
+          ? { bundle: reencryptedBundle, verify: roundTripVerify }
+          : await buildAndVerifyEncrypted();
+
+      if (bundle.ciphertextBase64.length > 2_800_000) {
+        setErrorMsg(
+          `Encrypted .enc (${formatBytes(verify.ciphertextBytes)}) exceeds Vercel's 2.8 MB API commit limit. Download both files in Step 3 and push with Git CLI.`,
+        );
+        return;
+      }
+
+      const changes: RepoChangeInput[] = [
+        {
+          path: encPath,
+          action: 'upsert',
+          content: bundle.ciphertextBase64,
+          encoding: 'base64',
+        },
+        {
+          path: manifestPath,
+          action: 'upsert',
+          content: bundle.manifestJsonText,
+          encoding: 'utf8',
+        },
+      ];
+
+      if (mode === 'github' && selectedRepo) {
+        await handleVerifyAndPushDirect();
+        return;
+      }
+
+      if (onAutoStageVerifiedFiles) {
+        onAutoStageVerifiedFiles(
+          changes,
+          `Verified decrypt & staged ${encPath} + ${manifestPath}.`,
+        );
+      }
+      if (onCommitNow) {
+        await onCommitNow(
+          commitMessage.trim() || `vault: update ${encPath} (${bundle.manifest.bankVersion})`,
+        );
+        setDirtyStats({ added: 0, edited: 0, deleted: 0 });
+        setDecryptedManifest(bundle.manifest);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Commit failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -900,9 +1090,9 @@ export function EncryptedEncEditor({
             <span className="border border-white/40 bg-black/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
               AES-256-GCM .ENC
             </span>
-            {hasChanges && (
+            {(hasChanges || isStagedForEnc) && (
               <span className="border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#000080]">
-                +{dirtyStats.added} / ~{dirtyStats.edited} / -{dirtyStats.deleted}
+                CHANGED {hasChanges ? `(+${dirtyStats.added} / ~${dirtyStats.edited} / -${dirtyStats.deleted})` : ''}
               </span>
             )}
             {roundTripVerify && (
@@ -941,6 +1131,7 @@ export function EncryptedEncEditor({
                   setQuestions([]);
                   setOriginalRawText('');
                   setEditedRawText('');
+                  setDirtyStats({ added: 0, edited: 0, deleted: 0 });
                   invalidateVerification();
                   setStatusMsg('Cleared decrypted data from memory.');
                 }}
@@ -953,18 +1144,110 @@ export function EncryptedEncEditor({
           )}
         </div>
 
-        <div className="p-3">
+        <div className="p-3 space-y-2.5">
           <p className="text-xs text-[#222222]">
             Decrypt in memory → search, add, edit options, or delete questions (never freezes on big files) → re-encrypt &amp; verify decrypt before pushing.
           </p>
 
+          {decryptedManifest && (hasChanges || isStagedForEnc) && (
+            <div className="db-sunken flex flex-wrap items-center justify-between gap-2 border-[#000080] bg-white px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-bold text-[#000080]">
+                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  CHANGED ({dirtyStats.added} added, {dirtyStats.edited} edited, {dirtyStats.deleted} deleted)
+                  {isStagedForEnc ? ' · Staged in Git Commits' : ''}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  value={commitMessage}
+                  onChange={(e) => setCommitMessage(e.target.value)}
+                  placeholder={`vault: update ${encPath}`}
+                  aria-label="Encrypted commit message"
+                  className="db-input w-56 px-2 py-1 text-xs"
+                />
+                {mode === 'github' && selectedRepo ? (
+                  <button
+                    type="button"
+                    disabled={busy || committing}
+                    onClick={() => void handleOneClickEncryptAndCommit()}
+                    className="db-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs font-bold whitespace-nowrap"
+                  >
+                    <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {busy || committing ? 'Encrypting & Pushing...' : 'Commit & Push to GitHub'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || committing}
+                    onClick={() => void handleOneClickEncryptAndCommit()}
+                    className="db-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs font-bold whitespace-nowrap"
+                  >
+                    <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    {busy || committing ? 'Committing...' : 'Commit to Sandbox'}
+                  </button>
+                )}
+                {!isStagedForEnc && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setErrorMsg(null);
+                      try {
+                        const { bundle } = await buildAndVerifyEncrypted();
+                        if (bundle.ciphertextBase64.length <= 2_800_000) {
+                          onStageVerifiedFiles(
+                            [
+                              {
+                                path: encPath,
+                                action: 'upsert',
+                                content: bundle.ciphertextBase64,
+                                encoding: 'base64',
+                              },
+                              {
+                                path: manifestPath,
+                                action: 'upsert',
+                                content: bundle.manifestJsonText,
+                                encoding: 'utf8',
+                              },
+                            ],
+                            `Verified decrypt & staged ${encPath} + ${manifestPath} for Git commit.`,
+                          );
+                        }
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Encrypt & stage failed.');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="db-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap"
+                  >
+                    Encrypt &amp; Stage
+                  </button>
+                )}
+                {isStagedForEnc && onOpenHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenHistory}
+                    className="db-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap"
+                  >
+                    Review in Git Commits
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {statusMsg && (
-            <div className="db-sunken mt-2.5 border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
+            <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
               {statusMsg}
             </div>
           )}
           {errorMsg && (
-            <div role="alert" className="db-sunken mt-2.5 border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
+            <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
               {errorMsg}
             </div>
           )}
@@ -1502,16 +1785,32 @@ export function EncryptedEncEditor({
                 <h3 className="text-xs font-bold">
                   Step 2: Edit Decrypted Payload
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditedRawText(originalRawText);
-                    invalidateVerification();
-                  }}
-                  className="db-btn px-2.5 py-0.5 text-[11px] font-semibold"
-                >
-                  Reset
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      void tryAutoEncryptAndStage({
+                        plaintextJsonText: editedRawText,
+                        summaryLabel: 'Applied raw text edit.',
+                        defaultCommitMsg: `vault: update ${encPath}`,
+                      });
+                    }}
+                    className="db-btn-primary px-2.5 py-0.5 text-[11px] font-bold"
+                  >
+                    Apply &amp; Stage
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditedRawText(originalRawText);
+                      invalidateVerification();
+                    }}
+                    className="db-btn px-2.5 py-0.5 text-[11px] font-semibold"
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
               <div className="p-3">
                 <textarea

@@ -847,4 +847,64 @@ test('SQL Console runs SELECT, GROUP BY, INSERT, UPDATE, DELETE, ALTER TABLE on 
   assert.equal(verification.questionCount, initialCount + 1);
 });
 
+test('Adding a question preserves wrapped-key schemas and produces verifiable re-encrypted commit payloads', async () => {
+  const keyB64 = generateRandomMasterKeyB64();
+  const initialWrapped = {
+    source: 'vault-test',
+    items: [
+      {
+        id: 'q1',
+        subject: 'Mathematics',
+        chapter: 'Calculus',
+        question: 'Derivative of $x^2$?',
+        options: ['x', '2x', 'x^2', '2'],
+        answer: '2x',
+      },
+    ],
+  };
+
+  const schemaMode = detectRawSchemaMode(initialWrapped);
+  assert.equal(schemaMode.kind, 'wrapped-questions');
+  if (schemaMode.kind === 'wrapped-questions') {
+    assert.equal(schemaMode.key, 'items');
+  }
+
+  const existing = extractNormalizedQuestionsFromPayload(initialWrapped);
+  const added = [
+    {
+      id: 'q2',
+      subject: 'Physics',
+      chapter: 'Kinematics',
+      question: 'SI unit of velocity?',
+      options: ['m/s', 'm/s^2', 'N', 'J'],
+      answer: 'm/s',
+    },
+    ...existing,
+  ];
+
+  const rebuilt = rebuildRawPayload(added, schemaMode) as {
+    source: string;
+    items: Array<{ id: string }>;
+  };
+  assert.equal(rebuilt.source, 'vault-test');
+  assert.equal(rebuilt.items.length, 2);
+  assert.equal(rebuilt.items[0].id, 'q2');
+
+  const jsonText = JSON.stringify(rebuilt);
+  const reencrypted = await encryptBankClientSide({
+    plaintextJsonText: jsonText,
+    masterKeyB64: keyB64,
+    bankVersion: '2026.12.16-add1',
+    compression: 'gzip',
+    allowAnyPayload: true,
+  });
+
+  const verification = await verifyEncryptedBankRoundTrip({
+    bundle: reencrypted,
+    masterKeyB64: keyB64,
+    expectedPlaintextText: jsonText,
+    allowAnyPayload: true,
+  });
+  assert.equal(verification.verified, true);
+});
 

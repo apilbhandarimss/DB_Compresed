@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   FileCode2,
+  GitCommitHorizontal,
   LayoutGrid,
   Plus,
   Search,
@@ -43,9 +44,13 @@ export interface ActiveTableFile {
 interface GitTableEditorProps {
   file: ActiveTableFile | null;
   loadingFile: boolean;
+  mode?: 'github' | 'sandbox';
+  committing?: boolean;
   onUpdateContent: (path: string, newContent: string) => void;
   onDeleteFile: (path: string) => void;
   onImportAsNewTable: (filename: string, content: string) => void;
+  onCommitNow?: (message: string) => Promise<void>;
+  onOpenHistory?: () => void;
 }
 
 const QUESTION_PAGE_SIZE = 15;
@@ -53,9 +58,13 @@ const QUESTION_PAGE_SIZE = 15;
 export function GitTableEditor({
   file,
   loadingFile,
+  mode = 'sandbox',
+  committing = false,
   onUpdateContent,
   onDeleteFile,
   onImportAsNewTable,
+  onCommitNow,
+  onOpenHistory,
 }: GitTableEditorProps) {
   const [viewMode, setViewMode] = useState<'grid' | 'questions' | 'raw'>('grid');
   const [qnDisplayMode, setQnDisplayMode] = useState<'table' | 'cards'>('table');
@@ -64,6 +73,7 @@ export function GitTableEditor({
   const [qnSortDir, setQnSortDir] = useState<'asc' | 'desc'>('asc');
   const [qnPage, setQnPage] = useState(1);
   const [editingQuestion, setEditingQuestion] = useState<QuestionRecord | 'new' | null>(null);
+  const [quickCommitMsg, setQuickCommitMsg] = useState('');
 
   const [rawDraft, setRawDraft] = useState('');
   const [rawError, setRawError] = useState<string | null>(null);
@@ -76,6 +86,7 @@ export function GitTableEditor({
     setQnSearch('');
     setQnPage(1);
     setEditingQuestion(null);
+    setQuickCommitMsg(file ? `db: update ${file.path}` : '');
     if (file && file.format !== 'json' && file.format !== 'csv') {
       setViewMode('raw');
     } else {
@@ -377,6 +388,13 @@ export function GitTableEditor({
           ]
         : [nextQ, ...questionsState.questions];
     commitQuestionsChange(nextQuestions);
+    if (existingIdx < 0) {
+      setQnSearch('');
+      setQnPage(1);
+      if (file) {
+        setQuickCommitMsg(`db: add question ${targetId} to ${file.path}`);
+      }
+    }
   }
 
   function handleDeleteQuestion(q: QuestionRecord) {
@@ -519,6 +537,53 @@ export function GitTableEditor({
               Delete File
             </button>
           </div>
+
+          {file.dirty && (
+            <div className="db-sunken mt-2.5 flex flex-wrap items-center justify-between gap-2 border-[#000080] bg-white px-3 py-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-[#000080]">
+                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>CHANGED: {file.path} is staged and ready to commit.</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onCommitNow && (
+                  <>
+                    <input
+                      type="text"
+                      value={quickCommitMsg}
+                      onChange={(e) => setQuickCommitMsg(e.target.value)}
+                      placeholder={`db: update ${file.path}`}
+                      aria-label="Commit message"
+                      className="db-input w-56 px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={committing}
+                      onClick={() =>
+                        void onCommitNow(quickCommitMsg.trim() || `db: update ${file.path}`)
+                      }
+                      className="db-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs font-bold whitespace-nowrap"
+                    >
+                      <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      {committing
+                        ? 'Committing...'
+                        : mode === 'github'
+                          ? 'Commit & Push to GitHub'
+                          : 'Commit to Sandbox'}
+                    </button>
+                  </>
+                )}
+                {onOpenHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenHistory}
+                    className="db-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap"
+                  >
+                    Review Staged
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

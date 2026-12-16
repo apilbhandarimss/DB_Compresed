@@ -107,9 +107,20 @@ export function normalizeBankPayload(parsed: unknown): QuestionRecord[] {
   return out;
 }
 
+const WRAPPED_ARRAY_KEYS = new Set([
+  'questions',
+  'rows',
+  'records',
+  'items',
+  'data',
+  'entries',
+  'list',
+  'results',
+]);
+
 export type RawSchemaMode =
   | { kind: 'array' }
-  | { kind: 'wrapped-questions'; meta: Record<string, unknown> }
+  | { kind: 'wrapped-questions'; key?: string; meta: Record<string, unknown> }
   | { kind: 'single-subject' }
   | { kind: 'nested-exam-subject' };
 
@@ -117,12 +128,21 @@ export function detectRawSchemaMode(parsed: unknown): RawSchemaMode {
   if (Array.isArray(parsed)) return { kind: 'array' };
   if (parsed && typeof parsed === 'object') {
     const root = parsed as Record<string, unknown>;
-    if (Array.isArray(root.questions)) {
+    const entries = Object.entries(root);
+    const wrappedEntry = entries.find(
+      ([k, v]) =>
+        Array.isArray(v) &&
+        (k === 'questions' ||
+          (WRAPPED_ARRAY_KEYS.has(k) &&
+            entries.some(([mk, mv]) => mk !== k && !Array.isArray(mv)))),
+    );
+    if (wrappedEntry) {
+      const [wrapKey] = wrappedEntry;
       const meta: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(root)) {
-        if (k !== 'questions') meta[k] = v;
+      for (const [k, v] of entries) {
+        if (k !== wrapKey) meta[k] = v;
       }
-      return { kind: 'wrapped-questions', meta };
+      return { kind: 'wrapped-questions', key: wrapKey, meta };
     }
     for (const val of Object.values(root)) {
       if (Array.isArray(val)) return { kind: 'single-subject' };
@@ -137,7 +157,8 @@ export function detectRawSchemaMode(parsed: unknown): RawSchemaMode {
 export function rebuildRawPayload(questions: QuestionRecord[], mode: RawSchemaMode): unknown {
   if (mode.kind === 'array') return questions;
   if (mode.kind === 'wrapped-questions') {
-    return { ...mode.meta, questions };
+    const key = mode.key || 'questions';
+    return { ...mode.meta, [key]: questions };
   }
   if (mode.kind === 'single-subject') {
     if (questions.length === 0) return { General: [] };

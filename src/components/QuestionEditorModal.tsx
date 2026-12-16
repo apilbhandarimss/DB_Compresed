@@ -202,7 +202,9 @@ export function QuestionEditorModal({
   const [id, setId] = useState(
     initialQuestion ? String(initialQuestion.id) : generateQuestionHexId(),
   );
-  const [exam, setExam] = useState(initialQuestion?.exam || '');
+  const [exam, setExam] = useState(
+    initialQuestion?.exam || (facets?.exams?.length === 1 ? facets.exams[0] : ''),
+  );
   const [subject, setSubject] = useState(
     initialQuestion?.subject || facets?.subjects?.[0] || 'General',
   );

@@ -76,6 +76,7 @@ export interface GitDbStageRequest {
   id: number;
   openExtractor?: boolean;
   openHostedBank?: boolean;
+  openHistory?: boolean;
   changes: RepoChangeInput[];
   openPath?: string;
   notice?: string;
@@ -136,6 +137,8 @@ export function GitDatabaseWorkspace({
 
   const [fileContents, setFileContents] = useState<Record<string, string>>({});
   const [stagedChanges, setStagedChanges] = useState<Record<string, RepoChangeInput>>({});
+  const [pendingEncDirty, setPendingEncDirty] = useState<Record<string, string>>({});
+  const [commitGeneration, setCommitGeneration] = useState(0);
   const [activeFilePath, setActiveFilePath] = useState<string | null>('tables/users.json');
   const [loadingFile, setLoadingFile] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -174,6 +177,7 @@ export function GitDatabaseWorkspace({
     setCommits(sb.commits);
     setFileContents({ ...sb.files });
     setStagedChanges({});
+    setPendingEncDirty({});
     if (nextActivePath !== undefined) {
       setActiveFilePath(nextActivePath);
     } else {
@@ -200,6 +204,7 @@ export function GitDatabaseWorkspace({
         setCommits(overview.commits);
         setFileContents({});
         setStagedChanges({});
+        setPendingEncDirty({});
 
         const firstDataFile =
           overview.files.find((f) => f.format === 'json' || f.format === 'csv') ||
@@ -442,6 +447,9 @@ export function GitDatabaseWorkspace({
         pendingStageRequest.openPath,
         pendingStageRequest.notice,
       );
+      if (pendingStageRequest.openHistory) {
+        setSubTab('history');
+      }
     } else if (pendingStageRequest.notice) {
       setBannerNotice(pendingStageRequest.notice);
     }
@@ -1162,6 +1170,8 @@ export function GitDatabaseWorkspace({
           changes,
         });
         setStagedChanges({});
+        setPendingEncDirty({});
+        setCommitGeneration((g) => g + 1);
         await loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch);
         setBannerNotice(
           `Committed ${res.filesCommitted} file(s) to ${selectedRepo.owner}/${selectedRepo.repo} (${res.commitSha.slice(0, 7)}).`,
@@ -1192,6 +1202,8 @@ export function GitDatabaseWorkspace({
           commits: [newCommit, ...sandbox.commits],
         };
         setSandbox(updatedSandbox);
+        setPendingEncDirty({});
+        setCommitGeneration((g) => g + 1);
         syncFromSandbox(updatedSandbox, activeFilePath);
         setBannerNotice(`Committed ${changes.length} file(s) to Local Git Sandbox (${newCommit.shortSha}).`);
       }
@@ -1217,6 +1229,8 @@ export function GitDatabaseWorkspace({
 
   function handleDiscardAll() {
     setStagedChanges({});
+    setPendingEncDirty({});
+    setCommitGeneration((g) => g + 1);
     if (mode === 'sandbox') {
       syncFromSandbox(sandbox, activeFilePath);
     } else if (selectedRepo) {
@@ -1226,6 +1240,8 @@ export function GitDatabaseWorkspace({
   }
 
   const stagedList = Object.values(stagedChanges);
+  const unstagedEncCount = Object.keys(pendingEncDirty).filter((p) => !stagedChanges[p]).length;
+  const hostedDirtyCount = hostedBank?.dirtyEdits ? 1 : 0;
   const activeFile: ActiveTableFile | null = activeFilePath
     ? {
         path: activeFilePath,
@@ -1306,7 +1322,7 @@ export function GitDatabaseWorkspace({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {stagedList.length > 0 && (
+          {stagedList.length > 0 ? (
             <button
               type="button"
               onClick={() => setSubTab('history')}
@@ -1314,6 +1330,25 @@ export function GitDatabaseWorkspace({
             >
               <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               Review &amp; Commit ({stagedList.length})
+            </button>
+          ) : (unstagedEncCount > 0 || hostedDirtyCount > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (hostedDirtyCount > 0 && hostedBank) {
+                  hostedBank.onOpenSaveEncryptedModal();
+                } else {
+                  const dirtyEncPath = Object.keys(pendingEncDirty).find((p) => !stagedChanges[p]);
+                  if (dirtyEncPath) {
+                    setActiveFilePath(dirtyEncPath);
+                    setSubTab('tables');
+                  }
+                }
+              }}
+              className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold whitespace-nowrap"
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              Unsaved .enc Changes — Encrypt &amp; Commit
             </button>
           )}
           {mode === 'github' && selectedRepo && (
@@ -1538,12 +1573,16 @@ export function GitDatabaseWorkspace({
                       className={`shrink-0 font-mono text-[10px] font-bold uppercase ${
                         activeFilePath === HOSTED_BANK_VIRTUAL_PATH
                           ? 'text-white'
-                          : hostedBank.phase === 'unlocked'
+                          : hostedBank.dirtyEdits > 0 || hostedBank.phase === 'unlocked'
                             ? 'text-[#000080]'
                             : 'text-[#404040]'
                       }`}
                     >
-                      {hostedBank.phase === 'unlocked' ? 'OPEN' : 'ENC'}
+                      {hostedBank.dirtyEdits > 0
+                        ? `MOD (${hostedBank.dirtyEdits})`
+                        : hostedBank.phase === 'unlocked'
+                          ? 'OPEN'
+                          : 'ENC'}
                     </span>
                   </button>
                 )}
@@ -1551,7 +1590,7 @@ export function GitDatabaseWorkspace({
                 {dataAndSqlFiles.length > 0 ? (
                   dataAndSqlFiles.map((f) => {
                     const isActive = activeFilePath === f.path;
-                    const isDirty = Boolean(stagedChanges[f.path]);
+                    const isDirty = Boolean(stagedChanges[f.path] || pendingEncDirty[f.path]);
                     return (
                       <button
                         key={f.path}
@@ -1605,16 +1644,8 @@ export function GitDatabaseWorkspace({
         </aside>
 
         <div className="min-w-0 space-y-4">
-          {subTab === 'tables' &&
-            (activeFilePath === HOSTED_BANK_VIRTUAL_PATH && hostedBank ? (
-              <HostedBankEncPanel
-                {...hostedBank}
-                onOpenSqlConsole={() => {
-                  setSqlTargetPath(SQL_HOSTED_ENC_TARGET);
-                  setSubTab('sql');
-                }}
-              />
-            ) : activeFilePath && inferFormat(activeFilePath) === 'enc' ? (
+          {activeFilePath && inferFormat(activeFilePath) === 'enc' && (
+            <div className={subTab === 'tables' ? 'space-y-4' : 'hidden'}>
               <EncryptedEncEditor
                 encPath={activeFilePath}
                 mode={mode}
@@ -1623,12 +1654,33 @@ export function GitDatabaseWorkspace({
                 repoFiles={repoFiles}
                 fileContents={fileContents}
                 stagedChanges={stagedChanges}
+                committing={committing}
+                commitGeneration={commitGeneration}
                 onStageVerifiedFiles={(changes, notice) => {
                   handleStageManyFiles(changes, undefined, notice);
                   setSubTab('history');
                 }}
+                onAutoStageVerifiedFiles={(changes, notice) => {
+                  handleStageManyFiles(changes, undefined, notice);
+                }}
+                onDirtyStateChange={(dirty, summary) => {
+                  setPendingEncDirty((prev) => {
+                    if (dirty && summary) {
+                      if (prev[activeFilePath] === summary) return prev;
+                      return { ...prev, [activeFilePath]: summary };
+                    }
+                    if (!(activeFilePath in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[activeFilePath];
+                    return next;
+                  });
+                }}
+                onCommitNow={handleCommitChanges}
+                onOpenHistory={() => setSubTab('history')}
                 onCommittedToGithub={async (notice) => {
                   setStagedChanges({});
+                  setPendingEncDirty({});
+                  setCommitGeneration((g) => g + 1);
                   if (selectedRepo) {
                     await loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch);
                   }
@@ -1663,16 +1715,32 @@ export function GitDatabaseWorkspace({
                   setSubTab('sql');
                 }}
               />
-            ) : (
+            </div>
+          )}
+
+          {subTab === 'tables' &&
+            (activeFilePath === HOSTED_BANK_VIRTUAL_PATH && hostedBank ? (
+              <HostedBankEncPanel
+                {...hostedBank}
+                onOpenSqlConsole={() => {
+                  setSqlTargetPath(SQL_HOSTED_ENC_TARGET);
+                  setSubTab('sql');
+                }}
+              />
+            ) : activeFilePath && inferFormat(activeFilePath) === 'enc' ? null : (
               <GitTableEditor
                 file={activeFile}
                 loadingFile={loadingFile}
+                mode={mode}
+                committing={committing}
                 onUpdateContent={handleUpdateFileContent}
                 onDeleteFile={handleDeleteFile}
                 onImportAsNewTable={(filename, content) => {
                   handleUpdateFileContent(filename, content);
                   setActiveFilePath(filename);
                 }}
+                onCommitNow={handleCommitChanges}
+                onOpenHistory={() => setSubTab('history')}
               />
             ))}
 

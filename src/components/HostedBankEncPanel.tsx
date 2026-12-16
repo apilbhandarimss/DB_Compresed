@@ -9,6 +9,7 @@ import {
   EyeOff,
   FileArchive,
   FileText,
+  GitCommitHorizontal,
   KeyRound,
   LayoutGrid,
   Lock,
@@ -492,7 +493,7 @@ export function HostedBankEncPanel({
             </span>
             {dirtyEdits > 0 && (
               <span className="border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#000080]">
-                {dirtyEdits} unsaved edit{dirtyEdits === 1 ? '' : 's'}
+                CHANGED ({dirtyEdits})
               </span>
             )}
           </div>
@@ -563,6 +564,25 @@ export function HostedBankEncPanel({
               </span>
             )}
           </div>
+
+          {phase === 'unlocked' && dirtyEdits > 0 && (
+            <div className="db-sunken flex flex-wrap items-center justify-between gap-2 border-[#000080] bg-white px-3 py-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-[#000080]">
+                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  CHANGED: {dirtyEdits} in-memory edit{dirtyEdits === 1 ? '' : 's'} ready to re-encrypt, verify &amp; commit/push.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSaveEncryptedModal}
+                className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold whitespace-nowrap"
+              >
+                <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                Re-Encrypt, Commit &amp; Push
+              </button>
+            </div>
+          )}
 
           {noticeMessage && (
             <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">

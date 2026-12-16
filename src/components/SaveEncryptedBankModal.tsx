@@ -1,6 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Download, Eye, EyeOff, FolderGit2, Lock, ShieldCheck, X } from 'lucide-react';
-import { githubClient, type RepoSummary } from '../lib/githubClient.ts';
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  FolderGit2,
+  GitCommitHorizontal,
+  Lock,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { githubClient, type RepoChangeInput, type RepoSummary } from '../lib/githubClient.ts';
 import {
   encryptBankClientSide,
   generateRandomMasterKeyB64,
@@ -20,6 +30,7 @@ interface SaveEncryptedBankModalProps {
     folder: string;
   } | null;
   onExportPayload: () => Promise<{ rawPayload: unknown }>;
+  onStageToGitDb?: (changes: RepoChangeInput[], notice: string) => void;
   onSaved?: (notice: string) => void;
   onClose: () => void;
 }
@@ -50,6 +61,7 @@ export function SaveEncryptedBankModal({
   initialMasterKeyB64,
   initialGithubTarget = null,
   onExportPayload,
+  onStageToGitDb,
   onSaved,
   onClose,
 }: SaveEncryptedBankModalProps) {
@@ -311,6 +323,40 @@ export function SaveEncryptedBankModal({
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
+                {onStageToGitDb && bundle.ciphertextBase64.length <= 2_800_000 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const folder = targetFolder.trim().replace(/^\/+|\/+$/g, '');
+                      const prefix = folder ? `${folder}/` : '';
+                      onStageToGitDb(
+                        [
+                          {
+                            path: `${prefix}manifest.json`,
+                            action: 'upsert',
+                            content: bundle.manifestJsonText,
+                            encoding: 'utf8',
+                          },
+                          {
+                            path: `${prefix}${bundle.manifest.encryptedFileName || 'bank.enc'}`,
+                            action: 'upsert',
+                            content: bundle.ciphertextBase64,
+                            encoding: 'base64',
+                          },
+                        ],
+                        `Verified decrypt & staged ${prefix}bank.enc + manifest.json in Git Commits.`,
+                      );
+                      onSaved?.(
+                        `Verified & staged ${prefix}bank.enc + manifest.json to Git Commits.`,
+                      );
+                      onClose();
+                    }}
+                    className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 font-bold"
+                  >
+                    <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    Stage to Git Commits
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>

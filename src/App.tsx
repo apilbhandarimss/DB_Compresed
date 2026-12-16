@@ -338,24 +338,45 @@ export default function App() {
   }
 
   async function handleSaveQuestionEdit(nextQuestion: QuestionRecord) {
+    const isAdding = editingQuestion === 'new';
     const res = await bankManager.upsertQuestion(nextQuestion);
     setFacets(res.facets);
     if (res.datasetMeta) setDatasetMeta(res.datasetMeta);
     setDirtyQuestionEdits((c) => c + 1);
+    const nextSearch = isAdding ? '' : search;
+    const nextExam = isAdding ? 'all' : exam;
+    const nextSubject = isAdding ? 'all' : subject;
+    const nextChapter = isAdding ? 'all' : chapter;
+    const nextDifficulty = isAdding ? 'all' : difficulty;
+    const nextLanguage = isAdding ? 'all' : language;
+    const nextPage = isAdding ? 1 : page;
+    if (isAdding) {
+      setSearch('');
+      setExam('all');
+      setSubject('all');
+      setChapter('all');
+      setDifficulty('all');
+      setLanguage('all');
+      setPage(1);
+    }
     const refreshed = await bankManager.queryQuestions({
-      search,
-      exam,
-      subject,
-      chapter,
-      difficulty,
-      language,
+      search: nextSearch,
+      exam: nextExam,
+      subject: nextSubject,
+      chapter: nextChapter,
+      difficulty: nextDifficulty,
+      language: nextLanguage,
       sortBy,
       sortDir,
-      page,
+      page: nextPage,
       pageSize,
     });
     setQueryResult(refreshed);
-    setNoticeMsg(`Updated question "${String(nextQuestion.id)}" in memory. Re-encrypt to save to GitHub.`);
+    setNoticeMsg(
+      isAdding
+        ? `Added question "${String(nextQuestion.id)}" in memory. Re-encrypt & commit/push to save.`
+        : `Updated question "${String(nextQuestion.id)}" in memory. Re-encrypt & commit/push to save.`,
+    );
   }
 
   async function handleDeleteQuestion(target: QuestionRecord) {
@@ -1447,6 +1468,16 @@ curl -X POST "${typeof window !== 'undefined' ? window.location.origin : 'https:
           initialMasterKeyB64={bankManager.getDirectMasterKeyInMemory()}
           initialGithubTarget={activeGithubBankTarget}
           onExportPayload={() => bankManager.exportUnlockedBank()}
+          onStageToGitDb={(changes, notice) => {
+            setDirtyQuestionEdits(0);
+            setPendingGitStage({
+              id: Date.now(),
+              openHistory: true,
+              changes,
+              notice,
+            });
+            setSection('gitdb');
+          }}
           onSaved={(msg) => {
             setDirtyQuestionEdits(0);
             setNoticeMsg(msg);
