@@ -40,14 +40,16 @@ const STEPS: WalkthroughStep[] = [
     summary:
       'Everyone runs their own copy of this repo. Clone it, generate your 256-bit master key, and encrypt your JSON bank into dist-bank/bank.enc + manifest.json.',
     checklist: [
-      'Run git clone <your-fork-url> && npm install, then start locally with npm run dev.',
+      'Run git clone https://github.com/apilbhandarimss/DB_Compresed.git && npm install, then start locally with npm run dev.',
       'Generate a fresh AES-256-GCM key with: npm run key:generate',
       'Encrypt your question JSON ({ id, chapter_no, chapter, question, options }) with: npm run encrypt:bank -- --input ./my-bank.json --out ./dist-bank --version 2026.12.16',
       'Or do everything in the browser: open Git Database -> Extract / Encrypt (.env) to encrypt & verify any JSON file.',
     ],
     codeSnippet: {
       label: 'Local CLI Quickstart',
-      code: `npm install
+      code: `git clone https://github.com/apilbhandarimss/DB_Compresed.git
+cd DB_Compresed
+npm install
 npm run key:generate
 # Put BANK_MASTER_KEY_B64 in .env, then encrypt your JSON:
 npm run encrypt:bank -- --input ./questions.json --out ./dist-bank --version 2026.12.16

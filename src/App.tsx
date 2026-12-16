@@ -6,6 +6,7 @@ import {
   Code2,
   Copy,
   Database,
+  ExternalLink,
   FileArchive,
   HardDrive,
   Lock,
@@ -682,6 +683,15 @@ export default function App() {
             </nav>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href="https://github.com/apilbhandarimss/DB_Compresed"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-black whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                GitHub Repo
+              </a>
               <button
                 type="button"
                 onClick={openWalkthrough}
