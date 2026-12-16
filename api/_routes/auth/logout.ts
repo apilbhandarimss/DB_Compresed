@@ -1,10 +1,10 @@
-import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../_lib/http.ts';
+import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../../_lib/http.ts';
 import {
   SESSION_COOKIE_NAME,
   appendSetCookie,
   formatSetCookie,
   isAllowedRequestOrigin,
-} from '../_lib/oauth.ts';
+} from '../../_lib/oauth.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;

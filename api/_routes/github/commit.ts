@@ -1,12 +1,12 @@
-import { createBranch } from '../_lib/githubDb.ts';
+import { commitRepoChanges, type RepoChangeInput } from '../../_lib/githubDb.ts';
 import {
   applySecurityHeadersAndCors,
   parseJsonBody,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/http.ts';
-import { getGitHubSessionFromReq, isAllowedRequestOrigin } from '../_lib/oauth.ts';
+} from '../../_lib/http.ts';
+import { getGitHubSessionFromReq, isAllowedRequestOrigin } from '../../_lib/oauth.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;
@@ -29,17 +29,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const body = await parseJsonBody<{
       owner?: string;
       repo?: string;
-      fromBranch?: string;
-      newBranch?: string;
-    }>(req);
-    const created = await createBranch(
-      session.accessToken,
-      String(body?.owner || ''),
-      String(body?.repo || ''),
-      String(body?.fromBranch || ''),
-      String(body?.newBranch || ''),
-    );
-    res.status(201).json(created);
+      branch?: string;
+      message?: string;
+      changes?: RepoChangeInput[];
+    }>(req, 4 * 1024 * 1024);
+
+    const result = await commitRepoChanges(session.accessToken, {
+      owner: String(body?.owner || ''),
+      repo: String(body?.repo || ''),
+      branch: String(body?.branch || ''),
+      message: String(body?.message || ''),
+      changes: Array.isArray(body?.changes) ? body.changes : [],
+    });
+    res.status(200).json(result);
   } catch (err) {
     const status =
       err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
@@ -49,7 +51,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       res,
       status >= 400 && status < 500 ? status : 500,
       'GITHUB_API_ERROR',
-      err instanceof Error ? err.message : 'Failed to create branch.',
+      err instanceof Error ? err.message : 'Failed to commit changes to GitHub.',
     );
   }
 }

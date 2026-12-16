@@ -1,13 +1,13 @@
-import { authenticateSessionRequest } from '../_lib/auth.ts';
+import { authenticateSessionRequest } from '../../_lib/auth.ts';
 import {
   applySecurityHeadersAndCors,
   getClientIp,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/http.ts';
-import { sessionStore } from '../_lib/store.ts';
-import type { SessionValidateResponse } from '../../src/shared/types.ts';
+} from '../../_lib/http.ts';
+import { sessionStore } from '../../_lib/store.ts';
+import type { SessionValidateResponse } from '../../../src/shared/types.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;

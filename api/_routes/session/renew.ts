@@ -1,14 +1,14 @@
-import { authenticateSessionRequest, issueNewSession } from '../_lib/auth.ts';
+import { authenticateSessionRequest, issueNewSession } from '../../_lib/auth.ts';
 import {
   applySecurityHeadersAndCors,
   getClientIp,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/http.ts';
-import { sessionStore } from '../_lib/store.ts';
-import { SESSION_TTL_SECONDS } from '../../src/shared/crypto-constants.ts';
-import type { SessionRenewResponse } from '../../src/shared/types.ts';
+} from '../../_lib/http.ts';
+import { sessionStore } from '../../_lib/store.ts';
+import { SESSION_TTL_SECONDS } from '../../../src/shared/crypto-constants.ts';
+import type { SessionRenewResponse } from '../../../src/shared/types.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;

@@ -1,5 +1,5 @@
-import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../_lib/http.ts';
-import { getGitHubSessionFromReq, getRedirectUri } from '../_lib/oauth.ts';
+import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../../_lib/http.ts';
+import { getGitHubSessionFromReq, getRedirectUri } from '../../_lib/oauth.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;

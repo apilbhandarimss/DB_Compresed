@@ -6,8 +6,8 @@ import accessRequestHandler from '../api/access/request.ts';
 import adminRevokeHandler from '../api/admin/revoke.ts';
 import keyAuthorizeHandler from '../api/key/authorize.ts';
 import pipelineConfigHandler from '../api/pipeline/config.ts';
-import sessionRenewHandler from '../api/session/renew.ts';
-import sessionValidateHandler from '../api/session/validate.ts';
+import sessionRenewHandler from '../api/_routes/session/renew.ts';
+import sessionValidateHandler from '../api/_routes/session/validate.ts';
 import {
   authenticateSessionRequest,
   hashScryptSecret,

@@ -1,11 +1,11 @@
-import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../_lib/http.ts';
+import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../../_lib/http.ts';
 import {
   STATE_COOKIE_NAME,
   appendSetCookie,
   createOAuthState,
   formatSetCookie,
   getRedirectUri,
-} from '../_lib/oauth.ts';
+} from '../../_lib/oauth.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_SCOPE = 'repo read:user';

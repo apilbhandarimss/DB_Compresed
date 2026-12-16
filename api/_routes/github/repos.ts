@@ -1,12 +1,12 @@
-import { createUserRepo, listUserRepos } from '../_lib/githubDb.ts';
+import { createUserRepo, listUserRepos } from '../../_lib/githubDb.ts';
 import {
   applySecurityHeadersAndCors,
   parseJsonBody,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/http.ts';
-import { getGitHubSessionFromReq, isAllowedRequestOrigin } from '../_lib/oauth.ts';
+} from '../../_lib/http.ts';
+import { getGitHubSessionFromReq, isAllowedRequestOrigin } from '../../_lib/oauth.ts';
 
 function handleErr(res: ApiResponse, err: unknown, fallback: string): void {
   const status =

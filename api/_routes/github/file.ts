@@ -1,6 +1,6 @@
-import { getRepoOverview } from '../_lib/githubDb.ts';
-import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../_lib/http.ts';
-import { getGitHubSessionFromReq, getQueryParam } from '../_lib/oauth.ts';
+import { readRepoFile } from '../../_lib/githubDb.ts';
+import { applySecurityHeadersAndCors, sendError, type ApiRequest, type ApiResponse } from '../../_lib/http.ts';
+import { getGitHubSessionFromReq, getQueryParam } from '../../_lib/oauth.ts';
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!applySecurityHeadersAndCors(req, res)) return;
@@ -18,9 +18,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   try {
     const owner = getQueryParam(req, 'owner') || '';
     const repo = getQueryParam(req, 'repo') || '';
-    const branch = getQueryParam(req, 'branch');
-    const overview = await getRepoOverview(session.accessToken, owner, repo, branch);
-    res.status(200).json(overview);
+    const branch = getQueryParam(req, 'branch') || 'main';
+    const filePath = getQueryParam(req, 'path') || '';
+    const encodingParam = getQueryParam(req, 'encoding') === 'base64' ? 'base64' : 'utf8';
+    const file = await readRepoFile(session.accessToken, owner, repo, branch, filePath, encodingParam);
+    res.status(200).json(file);
   } catch (err) {
     const status =
       err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
@@ -30,7 +32,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       res,
       status >= 400 && status < 500 ? status : 500,
       'GITHUB_API_ERROR',
-      err instanceof Error ? err.message : 'Failed to load repository tree.',
+      err instanceof Error ? err.message : 'Failed to read file from GitHub.',
     );
   }
 }

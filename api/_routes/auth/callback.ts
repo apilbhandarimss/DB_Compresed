@@ -1,4 +1,4 @@
-import type { ApiRequest, ApiResponse } from '../_lib/http.ts';
+import type { ApiRequest, ApiResponse } from '../../_lib/http.ts';
 import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
@@ -11,7 +11,7 @@ import {
   renderOAuthCallbackHtml,
   sealSessionCookie,
   type GitHubUserProfile,
-} from '../_lib/oauth.ts';
+} from '../../_lib/oauth.ts';
 
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 
