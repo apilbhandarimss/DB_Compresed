@@ -5,12 +5,14 @@ import {
   ChevronRight,
   Columns,
   Database,
+  Eye,
+  EyeOff,
   FileArchive,
+  FileText,
   KeyRound,
   LayoutGrid,
   Lock,
   Plus,
-  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -59,7 +61,6 @@ interface HostedBankEncPanelProps {
   setupStatus: SetupStatusResponse | null;
   cacheStats: CacheStats;
   phase: CachePhase;
-  autoUnlocking: boolean;
   downloadProgress: DownloadProgress;
   sourceUrl: string;
   serverDatabases: Array<{ id: string; githubUrl: string }>;
@@ -89,11 +90,6 @@ interface HostedBankEncPanelProps {
   onChangeSort: (field: QuestionSortField) => void;
   onChangePage: (p: number) => void;
   onChangePageSize: (ps: number) => void;
-  onAutoUnlockHostedBank: () => Promise<void>;
-  onClaimInitialPassphrase: (
-    passphrase: string,
-    label: string,
-  ) => Promise<{ adminTokenOnce: string; note: string }>;
   onUnlockPassphrase: (userId: string, passphrase: string) => Promise<void>;
   onDirectMasterKeyUnlock: (req: HostedDirectUnlockRequest) => Promise<void>;
   onLockSession: () => Promise<void>;
@@ -106,13 +102,19 @@ interface HostedBankEncPanelProps {
 }
 
 type UnlockedViewMode = 'auto-table' | 'questions-cards' | 'questions-table';
-type LockUnlockTab = 'server' | 'passphrase' | 'masterkey';
+type LockUnlockTab = 'masterkey' | 'passphrase';
+
+function formatBytesShort(bytes: number): string {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export function HostedBankEncPanel({
   setupStatus,
   cacheStats,
   phase,
-  autoUnlocking,
   downloadProgress,
   sourceUrl,
   serverDatabases,
@@ -142,8 +144,6 @@ export function HostedBankEncPanel({
   onChangeSort,
   onChangePage,
   onChangePageSize,
-  onAutoUnlockHostedBank,
-  onClaimInitialPassphrase,
   onUnlockPassphrase,
   onDirectMasterKeyUnlock,
   onLockSession,
@@ -154,7 +154,7 @@ export function HostedBankEncPanel({
   onExtractUnlockedToGitDb,
   onDatasetMutatedFromAutoTable,
 }: HostedBankEncPanelProps) {
-  // Always land on Auto-Detected Data Table first when unlocked, then let user click "Load Questions View" if detected
+  // Always land on Auto-Detected Data Table first when unlocked, then let user click "Load Questions" if detected
   const [unlockedView, setUnlockedView] = useState<UnlockedViewMode>('auto-table');
 
   // Worker-backed Auto-Table state
@@ -171,15 +171,10 @@ export function HostedBankEncPanel({
   const [autoBusy, setAutoBusy] = useState(false);
   const [localErr, setLocalErr] = useState<string | null>(null);
 
-  // Locked panel forms
-  const [unlockTab, setUnlockTab] = useState<LockUnlockTab>(
-    setupStatus?.autoUnlockAvailable ? 'server' : 'masterkey',
-  );
+  // Locked panel forms — always prompt for Master Key per manifest.json
+  const [unlockTab, setUnlockTab] = useState<LockUnlockTab>('masterkey');
   const [userId, setUserId] = useState('client-01');
   const [passphrase, setPassphrase] = useState('');
-  const [claimPassphrase, setClaimPassphrase] = useState('');
-  const [claimLabel, setClaimLabel] = useState('owner');
-  const [claimedAdminToken, setClaimedAdminToken] = useState<string | null>(null);
   const [lockBusy, setLockBusy] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
 
@@ -187,8 +182,11 @@ export function HostedBankEncPanel({
   const [directSourceType, setDirectSourceType] = useState<'url' | 'repo'>('url');
   const [directUrl, setDirectUrl] = useState(sourceUrl || '');
   const [directMasterKey, setDirectMasterKey] = useState('');
+  const [showDirectKey, setShowDirectKey] = useState(false);
   const [directKeyring, setDirectKeyring] = useState('');
   const [directEnvPaste, setDirectEnvPaste] = useState('');
+  const [inspectedManifest, setInspectedManifest] = useState<BankManifest | null>(null);
+  const [inspectingManifest, setInspectingManifest] = useState(false);
   const [repoConnected, setRepoConnected] = useState(false);
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoFull, setSelectedRepoFull] = useState('');
@@ -198,16 +196,23 @@ export function HostedBankEncPanel({
   const [repoEncPath, setRepoEncPath] = useState('dist-bank/bank.enc');
 
   useEffect(() => {
-    if (setupStatus?.autoUnlockAvailable && unlockTab !== 'server') {
-      setUnlockTab('server');
+    if (!setupStatus?.passphraseConfigured && unlockTab === 'passphrase') {
+      setUnlockTab('masterkey');
     }
-  }, [setupStatus?.autoUnlockAvailable]);
+  }, [setupStatus?.passphraseConfigured, unlockTab]);
 
   useEffect(() => {
     if (!directUrl && sourceUrl) {
       setDirectUrl(sourceUrl);
     }
   }, [sourceUrl, directUrl]);
+
+  // Clear entered master key whenever target encrypted file changes
+  useEffect(() => {
+    setDirectMasterKey('');
+    setInspectedManifest(null);
+    setLockError(null);
+  }, [directSourceType, directUrl, selectedRepoFull, repoEncPath, repoManifestPath]);
 
   // Reset to Auto Data Table whenever freshly unlocked or dataset changes
   useEffect(() => {
@@ -379,19 +384,37 @@ export function HostedBankEncPanel({
     }
   }
 
-  async function handleClaimSubmit(e: FormEvent) {
-    e.preventDefault();
-    setLockBusy(true);
+  async function handleInspectManifest() {
+    setInspectingManifest(true);
     setLockError(null);
     try {
-      const res = await onClaimInitialPassphrase(claimPassphrase, claimLabel.trim() || 'owner');
-      setClaimedAdminToken(res.adminTokenOnce);
-      setPassphrase(claimPassphrase);
-      setUserId(claimLabel.trim() || 'owner');
+      if (directSourceType === 'url') {
+        const target = directUrl.trim();
+        if (!target) throw new Error('Enter a distribution base URL first.');
+        const manifest = await bankManager.fetchRemoteManifest(target);
+        setInspectedManifest(manifest);
+      } else {
+        const [owner, repo] = selectedRepoFull.split('/');
+        if (!owner || !repo) throw new Error('Select a connected GitHub repository first.');
+        if (!repoManifestPath.trim()) throw new Error('Enter the paired manifest.json path.');
+        const mf = await githubClient.readFile(
+          owner,
+          repo,
+          repoBranch || 'main',
+          repoManifestPath.trim(),
+          'utf8',
+        );
+        const manifest = JSON.parse(mf.content) as BankManifest;
+        if (!manifest.bankVersion || !manifest.ivB64) {
+          throw new Error('Selected manifest.json is missing required cryptographic fields.');
+        }
+        setInspectedManifest(manifest);
+      }
     } catch (err) {
-      setLockError(err instanceof Error ? err.message : 'Unable to claim passphrase.');
+      setInspectedManifest(null);
+      setLockError(err instanceof Error ? err.message : 'Unable to read manifest.json.');
     } finally {
-      setLockBusy(false);
+      setInspectingManifest(false);
     }
   }
 
@@ -435,15 +458,28 @@ export function HostedBankEncPanel({
     }
   }
 
+  const activeManifestPreview = useMemo(() => {
+    if (inspectedManifest) return inspectedManifest;
+    if (
+      directSourceType === 'url' &&
+      cachedManifest &&
+      directUrl.trim() &&
+      cacheStats.sourceUrl === directUrl.trim()
+    ) {
+      return cachedManifest;
+    }
+    return null;
+  }, [inspectedManifest, directSourceType, cachedManifest, directUrl, cacheStats.sourceUrl]);
+
   return (
     <div className="space-y-4">
-      {/* Hosted / Server .enc Fetch & Unlock Bar */}
+      {/* Encrypted .enc Fetch & Unlock Bar */}
       <div className="db-panel overflow-hidden">
         <div className="db-titlebar-muted flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Database className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <h2 className="truncate font-mono text-xs font-bold">
-              Hosted / IndexedDB Encrypted Database (.enc)
+              Encrypted Database (.enc) — Manifest &amp; Master Key Unlock
             </h2>
             <span className="border border-white/40 bg-black/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
               {phase === 'unlocked'
@@ -529,155 +565,98 @@ export function HostedBankEncPanel({
         </div>
       </div>
 
-      {/* LOCKED VIEW: Preserved Fetch & Unlock Methods */}
+      {/* LOCKED VIEW: Always ask for Master Key according to manifest.json (zero autofetch) */}
       {phase !== 'unlocked' ? (
         <div className="db-panel overflow-hidden text-xs">
           <div className="db-titlebar-muted flex items-center gap-2 px-3 py-1.5 font-bold">
             <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-            Fetch &amp; Decrypt Encrypted Bank into Git Database
+            Decrypt Encrypted File with Master Key (per manifest.json)
           </div>
 
           <div className="space-y-4 p-4">
-            <div className="flex flex-wrap gap-1.5">
-              {setupStatus?.autoUnlockAvailable && (
+            {setupStatus?.passphraseConfigured && (
+              <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setUnlockTab('server')}
+                  onClick={() => setUnlockTab('masterkey')}
                   className={`px-3 py-1 font-semibold ${
-                    unlockTab === 'server' ? 'db-btn-primary' : 'db-btn'
+                    unlockTab === 'masterkey' ? 'db-btn-primary' : 'db-btn'
                   }`}
                 >
-                  Server Master Key (Auto)
+                  Master Key (manifest.json)
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setUnlockTab('passphrase')}
-                className={`px-3 py-1 font-semibold ${
-                  unlockTab === 'passphrase' ? 'db-btn-primary' : 'db-btn'
-                }`}
-              >
-                Passphrase Session (42h)
-              </button>
-              <button
-                type="button"
-                onClick={() => setUnlockTab('masterkey')}
-                className={`px-3 py-1 font-semibold ${
-                  unlockTab === 'masterkey' ? 'db-btn-primary' : 'db-btn'
-                }`}
-              >
-                External URL / Repo + Key
-              </button>
-            </div>
-
-            {unlockTab === 'server' && setupStatus?.autoUnlockAvailable && (
-              <div className="db-sunken space-y-3 p-3.5">
-                <p className="text-xs leading-relaxed text-[#222222]">
-                  The server already holds <code className="font-mono font-bold">BANK_MASTER_KEY_B64</code>.
-                  Fetch <code className="font-mono">{sourceUrl || '/demo-bank'}</code> into IndexedDB,
-                  unwrap via ephemeral ECDH, auto-detect all fields into a table, and optionally load
-                  questions for editing.
-                </p>
                 <button
                   type="button"
-                  disabled={autoUnlocking}
-                  onClick={() => void onAutoUnlockHostedBank()}
-                  className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold"
+                  onClick={() => setUnlockTab('passphrase')}
+                  className={`px-3 py-1 font-semibold ${
+                    unlockTab === 'passphrase' ? 'db-btn-primary' : 'db-btn'
+                  }`}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${autoUnlocking ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  {autoUnlocking ? 'Fetching & Decrypting...' : 'Fetch & Decrypt Hosted Bank'}
+                  Passphrase Session (42h)
                 </button>
               </div>
             )}
 
-            {unlockTab === 'passphrase' && (
-              <div className="space-y-4">
-                {setupStatus && setupStatus.requiresFirstRunSetup ? (
-                  <form onSubmit={handleClaimSubmit} className="db-group space-y-3 p-3.5 max-w-md">
-                    <div className="font-bold text-[#000080]">
-                      First-Time Setup: Claim Passphrase
-                    </div>
-                    {claimedAdminToken && (
-                      <div className="border border-[#166534] bg-[#DCFCE7] p-2 font-mono text-[11px] text-[#14532D] break-all">
-                        Admin Token (save once): {claimedAdminToken}
-                      </div>
-                    )}
-                    <div>
-                      <label htmlFor="claim-lbl" className="block font-bold">Label</label>
-                      <input
-                        id="claim-lbl"
-                        type="text"
-                        value={claimLabel}
-                        onChange={(e) => setClaimLabel(e.target.value)}
-                        className="db-input mt-1 w-full px-2.5 py-1.5"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="claim-pass" className="block font-bold">Passphrase (min 10 chars)</label>
-                      <input
-                        id="claim-pass"
-                        type="password"
-                        required
-                        minLength={10}
-                        value={claimPassphrase}
-                        onChange={(e) => setClaimPassphrase(e.target.value)}
-                        className="db-input mt-1 w-full px-2.5 py-1.5"
-                      />
-                    </div>
-                    <button type="submit" disabled={lockBusy} className="db-btn-primary px-4 py-1.5 font-bold">
-                      {lockBusy ? 'Saving...' : 'Claim & Save Passphrase'}
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handlePassphraseSubmit} className="db-group space-y-3 p-3.5 max-w-md">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label htmlFor="hosted-uid" className="block font-bold">Client ID</label>
-                        <input
-                          id="hosted-uid"
-                          type="text"
-                          value={userId}
-                          onChange={(e) => setUserId(e.target.value)}
-                          className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="hosted-pass" className="block font-bold">Access Passphrase</label>
-                        <input
-                          id="hosted-pass"
-                          type="password"
-                          required
-                          value={passphrase}
-                          onChange={(e) => setPassphrase(e.target.value)}
-                          className="db-input mt-1 w-full px-2.5 py-1.5"
-                        />
-                      </div>
-                    </div>
-                    <button type="submit" disabled={lockBusy} className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold">
-                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      {lockBusy ? 'Authorizing...' : 'Unlock 42-Hour Session'}
-                    </button>
-                  </form>
-                )}
-              </div>
+            {unlockTab === 'passphrase' && setupStatus?.passphraseConfigured && (
+              <form onSubmit={handlePassphraseSubmit} className="db-group space-y-3 p-3.5 max-w-md">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="hosted-uid" className="block font-bold">Client ID</label>
+                    <input
+                      id="hosted-uid"
+                      type="text"
+                      value={userId}
+                      onChange={(e) => setUserId(e.target.value)}
+                      className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hosted-pass" className="block font-bold">Access Passphrase</label>
+                    <input
+                      id="hosted-pass"
+                      type="password"
+                      required
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      className="db-input mt-1 w-full px-2.5 py-1.5"
+                    />
+                  </div>
+                </div>
+                <button type="submit" disabled={lockBusy} className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold">
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                  {lockBusy ? 'Authorizing...' : 'Unlock 42-Hour Session'}
+                </button>
+              </form>
             )}
 
             {unlockTab === 'masterkey' && (
               <form onSubmit={handleDirectUnlockSubmit} className="db-group space-y-3 p-3.5">
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDirectSourceType('url')}
+                      className={`px-2.5 py-1 font-semibold ${directSourceType === 'url' ? 'db-btn-primary' : 'db-btn'}`}
+                    >
+                      Raw GitHub / CDN URL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirectSourceType('repo')}
+                      className={`px-2.5 py-1 font-semibold ${directSourceType === 'repo' ? 'db-btn-primary' : 'db-btn'}`}
+                    >
+                      GitHub Repo (.enc)
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setDirectSourceType('url')}
-                    className={`px-2.5 py-1 font-semibold ${directSourceType === 'url' ? 'db-btn-primary' : 'db-btn'}`}
+                    disabled={inspectingManifest}
+                    onClick={() => void handleInspectManifest()}
+                    className="db-btn inline-flex items-center gap-1.5 px-3 py-1 font-bold text-[#000080] whitespace-nowrap"
                   >
-                    Raw GitHub / CDN URL
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDirectSourceType('repo')}
-                    className={`px-2.5 py-1 font-semibold ${directSourceType === 'repo' ? 'db-btn-primary' : 'db-btn'}`}
-                  >
-                    GitHub Repo (.enc)
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    {inspectingManifest ? 'Reading manifest.json...' : 'Load manifest.json'}
                   </button>
                 </div>
 
@@ -685,7 +664,7 @@ export function HostedBankEncPanel({
                   <div className="space-y-2">
                     {serverDatabases.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-bold">Detected:</span>
+                        <span className="font-bold">Configured Links:</span>
                         {serverDatabases.map((db) => (
                           <button
                             key={db.id}
@@ -720,7 +699,7 @@ export function HostedBankEncPanel({
                     Sign in to GitHub in the left &ldquo;GitHub Repo Connection&rdquo; panel to pick private or public repo <code className="font-mono">.enc</code> files.
                   </p>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-3 sm:grid-cols-3">
                     <div>
                       <label className="block font-bold">Repository</label>
                       <select
@@ -748,22 +727,72 @@ export function HostedBankEncPanel({
                         ))}
                       </datalist>
                     </div>
+                    <div>
+                      <label className="block font-bold">Paired manifest.json</label>
+                      <input
+                        type="text"
+                        value={repoManifestPath}
+                        onChange={(e) => setRepoManifestPath(e.target.value)}
+                        list="hosted-manifest-paths"
+                        className="db-input mt-1 w-full px-2 py-1.5 font-mono"
+                      />
+                      <datalist id="hosted-manifest-paths">
+                        {repoTreeFiles.filter((f) => f.path.endsWith('.json')).map((f) => (
+                          <option key={f.path} value={f.path} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                )}
+
+                {activeManifestPreview ? (
+                  <div className="border border-[#000080] bg-[#EEF4FC] p-2.5 font-mono text-[11px] text-black space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-bold text-[#000080]">
+                      <span>Manifest Inspected — Key Requirements</span>
+                      <span>version: {activeManifestPreview.bankVersion}</span>
+                    </div>
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      <div>File: <strong>{activeManifestPreview.encryptedFileName || 'bank.enc'}</strong></div>
+                      <div>Cipher: <strong>{activeManifestPreview.algorithm} · {activeManifestPreview.compression}</strong></div>
+                      <div>Size: <strong>{formatBytesShort(activeManifestPreview.plaintextBytes)} raw / {formatBytesShort(activeManifestPreview.ciphertextBytes)} enc</strong></div>
+                      <div className="truncate">SHA-256: <strong>{activeManifestPreview.ciphertextSha256.slice(0, 18)}…</strong></div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="border border-[#808080] bg-[#FFFCE0] px-2.5 py-2 text-[11px] text-[#333333]">
+                    No autofetch: click <strong>Load manifest.json</strong> above to inspect version &amp; key requirements before fetching, or enter the Master Key for this encrypted file below.
                   </div>
                 )}
 
                 <div>
                   <label htmlFor="hosted-master-key" className="block font-bold">
-                    BANK_MASTER_KEY_B64 (256-bit Base64)
+                    {activeManifestPreview
+                      ? `Master Key for "${activeManifestPreview.encryptedFileName || 'bank.enc'}" (version ${activeManifestPreview.bankVersion})`
+                      : 'Master Key (BANK_MASTER_KEY_B64 · 256-bit Base64)'}
                   </label>
-                  <input
-                    id="hosted-master-key"
-                    type="password"
-                    required={!directKeyring.trim()}
-                    value={directMasterKey}
-                    onChange={(e) => setDirectMasterKey(e.target.value)}
-                    placeholder="32-byte base64 key"
-                    className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
-                  />
+                  <div className="relative mt-1">
+                    <input
+                      id="hosted-master-key"
+                      type={showDirectKey ? 'text' : 'password'}
+                      required={!directKeyring.trim()}
+                      value={directMasterKey}
+                      onChange={(e) => setDirectMasterKey(e.target.value)}
+                      placeholder={
+                        activeManifestPreview
+                          ? `Enter 32-byte key for v${activeManifestPreview.bankVersion}`
+                          : 'Enter 32-byte base64 key'
+                      }
+                      className="db-input w-full py-1.5 pl-2.5 pr-8 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowDirectKey((v) => !v)}
+                      aria-label={showDirectKey ? 'Hide master key' : 'Show master key'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#404040]"
+                    >
+                      {showDirectKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 </div>
 
                 <details className="db-sunken p-2">
@@ -783,7 +812,7 @@ export function HostedBankEncPanel({
                         }
                         if (parsed.databases.length > 0) setDirectUrl(parsed.databases[0].url);
                       }}
-                      placeholder="GITHUB_BANK_URL=...\nBANK_MASTER_KEY_B64=..."
+                      placeholder={'GITHUB_BANK_URL=...\nBANK_MASTER_KEY_B64=...'}
                       className="db-input w-full px-2 py-1 font-mono"
                     />
                   </div>
@@ -791,7 +820,7 @@ export function HostedBankEncPanel({
 
                 <button type="submit" disabled={lockBusy} className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold">
                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  {lockBusy ? 'Decrypting...' : 'Decrypt with Master Key'}
+                  {lockBusy ? 'Fetching & Decrypting...' : 'Fetch & Decrypt with Master Key'}
                 </button>
               </form>
             )}

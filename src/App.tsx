@@ -86,8 +86,7 @@ export default function App() {
   const [remoteManifest, setRemoteManifest] = useState<BankManifest | null>(null);
   const [cachedRecord, setCachedRecord] = useState<CachedBankRecord | null>(null);
   const [phase, setPhase] = useState<CachePhase>('idle');
-  const [autoUnlocking, setAutoUnlocking] = useState(false);
-  const [unlockMode, setUnlockMode] = useState<'server-auto' | 'passphrase' | 'direct-key' | null>(null);
+  const [unlockMode, setUnlockMode] = useState<'passphrase' | 'direct-key' | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>({
     loadedBytes: 0,
     totalBytes: 0,
@@ -133,9 +132,9 @@ export default function App() {
     folder: string;
   } | null>(null);
 
-  const refreshCacheStatus = useCallback(async (targetUrl: string) => {
+  const refreshCacheStatus = useCallback(async (targetUrl: string, checkRemote: boolean = true) => {
     try {
-      const inspected = await bankManager.inspectCacheAndSyncState(targetUrl);
+      const inspected = await bankManager.inspectCacheAndSyncState(targetUrl, { checkRemote });
       setCacheStats(inspected.stats);
       setRemoteManifest(inspected.remoteManifest);
       setCachedRecord(inspected.cachedRecord);
@@ -144,62 +143,6 @@ export default function App() {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to inspect local cache.');
     }
   }, []);
-
-  const handleAutoUnlockHostedBank = useCallback(
-    async (overrideUrl?: string) => {
-      const targetUrl = (overrideUrl ?? sourceUrl).trim();
-      if (!targetUrl) {
-        setErrorMsg(
-          'No encrypted bank source URL is configured yet. Set GITHUB_BANK_URL on the server or enter a URL in Cache & Source.',
-        );
-        return;
-      }
-
-      setAutoUnlocking(true);
-      setErrorMsg(null);
-      setNoticeMsg(null);
-
-      try {
-        const record = await bankManager.ensureEncryptedBankCached(
-          targetUrl,
-          (prog) => setDownloadProgress(prog),
-          (p) => setPhase(p),
-        );
-        setCachedRecord(record);
-
-        const authRes = await bankManager.requestHostedBankSession('question-bank');
-        setSession(authRes.session);
-        setSyncedAtMs(authRes.syncedAtClientMs);
-        setRevokeTargetSessionId(authRes.session.sessionId);
-        setRevokeTargetUserId(authRes.session.userId);
-
-        setPhase('decrypting');
-        const unlocked = await bankManager.authorizeAndDecryptBank(record);
-        setSession(unlocked.session);
-        setSyncedAtMs(unlocked.syncedAtClientMs);
-        setFacets(unlocked.facets);
-        setDatasetMeta(unlocked.datasetMeta);
-        setDirtyQuestionEdits(0);
-        setActiveGithubBankTarget(null);
-        setUnlockMode('server-auto');
-        setPhase('unlocked');
-        setNoticeMsg(
-          `Fetched & decrypted ${record.manifest.bankVersion} (${unlocked.datasetMeta.totalRows.toLocaleString()} records, ${unlocked.datasetMeta.fields.length} auto-detected fields).`,
-        );
-        await refreshCacheStatus(targetUrl);
-      } catch (err) {
-        setPhase((prev) => (prev === 'unlocked' ? 'unlocked' : cachedRecord ? 'cached' : 'idle'));
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'Unable to auto-unlock hosted encrypted database from server master key.',
-        );
-      } finally {
-        setAutoUnlocking(false);
-      }
-    },
-    [sourceUrl, cachedRecord, refreshCacheStatus],
-  );
 
   useEffect(() => {
     let active = true;
@@ -223,19 +166,8 @@ export default function App() {
         setSourceUrl(resolvedUrl);
         setSourceInput(resolvedUrl);
 
-        if (resolvedUrl) {
-          await refreshCacheStatus(resolvedUrl);
-          if (active && status.autoUnlockAvailable) {
-            await handleAutoUnlockHostedBank(resolvedUrl);
-            if (active) {
-              setPendingGitStage({
-                id: Date.now(),
-                openHostedBank: true,
-                changes: [],
-              });
-            }
-          }
-        }
+        // Local IndexedDB check only on startup — NEVER autofetch remote manifest.json or .enc
+        await refreshCacheStatus(resolvedUrl, false);
       } catch (err) {
         if (!active) return;
         setErrorMsg(err instanceof Error ? err.message : 'Unable to initialize workspace.');
@@ -298,13 +230,6 @@ export default function App() {
       active = false;
     };
   }, [phase, facets, datasetMeta?.questionDetected, search, exam, subject, chapter, difficulty, language, sortBy, sortDir, page, pageSize]);
-
-  async function handleClaimInitialPassphrase(passphrase: string, label: string) {
-    const res = await bankManager.claimInitialPassphrase(passphrase, label);
-    const updatedStatus = await bankManager.fetchSetupStatus();
-    setSetupStatus(updatedStatus);
-    return res;
-  }
 
   async function handleUnlock(userId: string, passphrase: string) {
     setErrorMsg(null);
@@ -674,7 +599,7 @@ export default function App() {
               </span>
             </div>
             <div className="hidden sm:flex items-center gap-2 font-mono text-[11px] text-[#DCE8FA] whitespace-nowrap">
-              <span>{phase === 'unlocked' ? 'HOSTED .ENC: UNLOCKED' : 'HOSTED .ENC: LOCKED'}</span>
+              <span>{phase === 'unlocked' ? 'MEMORY .ENC: UNLOCKED' : 'MEMORY .ENC: LOCKED'}</span>
               {cacheStats.cachedVersion && (
                 <span>| VER: {cacheStats.cachedVersion}</span>
               )}
@@ -743,29 +668,16 @@ export default function App() {
                 Setup Guide
               </button>
 
-              {phase === 'unlocked' ? (
+              {phase === 'unlocked' && (
                 <button
                   type="button"
                   onClick={handleLockSession}
                   className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-black whitespace-nowrap shrink-0"
                 >
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  Lock Hosted .enc
+                  Lock .enc
                 </button>
-              ) : setupStatus?.autoUnlockAvailable && sourceUrl ? (
-                <button
-                  type="button"
-                  disabled={autoUnlocking}
-                  onClick={() => {
-                    setSection('gitdb');
-                    setPendingGitStage({ id: Date.now(), openHostedBank: true, changes: [] });
-                    void handleAutoUnlockHostedBank();
-                  }}
-                  className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0"
-                >
-                  {autoUnlocking ? 'Loading .enc...' : 'Load Hosted .enc'}
-                </button>
-              ) : null}
+              )}
             </div>
           </div>
         </header>
@@ -807,7 +719,6 @@ export default function App() {
                 setupStatus,
                 cacheStats,
                 phase,
-                autoUnlocking,
                 downloadProgress,
                 sourceUrl,
                 serverDatabases: pipelineDatabases,
@@ -844,10 +755,6 @@ export default function App() {
                 },
                 onChangePage: setPage,
                 onChangePageSize: setPageSize,
-                onAutoUnlockHostedBank: async () => {
-                  await handleAutoUnlockHostedBank();
-                },
-                onClaimInitialPassphrase: handleClaimInitialPassphrase,
                 onUnlockPassphrase: handleUnlock,
                 onDirectMasterKeyUnlock: handleDirectMasterKeyUnlock,
                 onLockSession: handleLockSession,
@@ -912,7 +819,7 @@ export default function App() {
                         <div className="flex justify-between gap-2">
                           <span className="font-semibold">Key Source</span>
                           <span className="font-bold text-[#000080]">
-                            {unlockMode === 'server-auto' ? 'Server Master Key (Auto)' : 'Passphrase Session'}
+                            {unlockMode === 'passphrase' ? 'Passphrase Session' : 'Direct Master Key'}
                           </span>
                         </div>
                         <div className="flex justify-between gap-2">
@@ -966,9 +873,7 @@ export default function App() {
                     </div>
                   ) : (
                     <p className="text-xs leading-relaxed text-[#333333]">
-                      {setupStatus?.autoUnlockAvailable
-                        ? 'Server master key is configured. Open Hosted / Server (.enc) inside Git Database to fetch & unlock automatically.'
-                        : 'No active session in memory. Open Hosted / Server (.enc) inside Git Database to unlock.'}
+                      No active session in memory. Select an <code className="font-mono">.enc</code> file inside Git Database and enter the Master Key matching its <code className="font-mono">manifest.json</code>.
                     </p>
                   )}
                 </div>
@@ -1105,20 +1010,16 @@ export default function App() {
                         >
                           Apply Source URL
                         </button>
-                        {setupStatus?.autoUnlockAvailable && sourceUrl && (
-                          <button
-                            type="button"
-                            disabled={autoUnlocking}
-                            onClick={() => {
-                              setSection('gitdb');
-                              setPendingGitStage({ id: Date.now(), openHostedBank: true, changes: [] });
-                              void handleAutoUnlockHostedBank();
-                            }}
-                            className="db-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#14532D] whitespace-nowrap"
-                          >
-                            {autoUnlocking ? 'Decrypting...' : 'Load & Decrypt in Git DB'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSection('gitdb');
+                            setPendingGitStage({ id: Date.now(), openHostedBank: true, changes: [] });
+                          }}
+                          className="db-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#000080] whitespace-nowrap"
+                        >
+                          Open &amp; Unlock in Git DB
+                        </button>
                         <button
                           type="button"
                           onClick={handleOpenLegacyExtractor}

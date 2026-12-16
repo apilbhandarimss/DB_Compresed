@@ -65,22 +65,21 @@ npm run dev`,
       'Push your repo (including dist-bank/bank.enc + manifest.json) to GitHub, then deploy this project to Vercel with your own server environment variables.',
     checklist: [
       'Push your code + dist-bank/ to GitHub so raw.githubusercontent.com or jsDelivr serves bank.enc directly.',
-      'Import the repo into Vercel and set BANK_MASTER_KEY_B64, SESSION_SIGNING_SECRET, and GITHUB_BANK_URL. Git Database can then fetch and unlock the hosted .enc automatically from the server master key.',
+      'For the Passphrase REST API / external-app SDK, import the repo into Vercel and set BANK_MASTER_KEY_B64, ACCESS_PASSPHRASE_HASHES, SESSION_SIGNING_SECRET, and GITHUB_BANK_URL.',
       'Set ALLOWED_ORIGINS to the domain(s) of your other apps (e.g. https://my-quiz.vercel.app,http://localhost:5173) so CORS allows them.',
-      'Optional for external apps / API editing: set ACCESS_PASSPHRASE_HASHES, ADMIN_API_SECRET, and GITHUB_WRITE_TOKEN (so /api/bank/add|update|delete auto-commits).',
+      'In the Git Database browser UI, VaultBank never autofetches or exposes the Vercel master key — opening any .enc file inspects its manifest.json and asks you for the file Master Key.',
     ],
     codeSnippet: {
       label: 'Required Vercel Environment Variables',
       code: `BANK_MASTER_KEY_B64=<your-base64-key>
 GITHUB_BANK_URL=https://raw.githubusercontent.com/YOU/YOUR_REPO/main/dist-bank
 SESSION_SIGNING_SECRET=<random-hex-secret>
-# Optional (only for external-app SDK / REST API endpoints):
 ACCESS_PASSPHRASE_HASHES=<scrypt-hash-from-key:generate>
 ADMIN_API_SECRET=<random-admin-secret>
 ALLOWED_ORIGINS=https://your-other-app.vercel.app,http://localhost:5173
 GITHUB_WRITE_TOKEN=<optional-github-pat-for-api-edits>`,
     },
-    tip: 'With BANK_MASTER_KEY_B64 and GITHUB_BANK_URL set, Git Database automatically fetches and unlocks Hosted / Server (.enc) without a passphrase prompt.',
+    tip: 'Even when BANK_MASTER_KEY_B64 is present on Vercel, nobody can view encrypted files from the browser without knowing each file’s Master Key (or a configured ACCESS_PASSPHRASE_HASHES secret).',
     actionLabel: 'Check Cache & Source',
     targetSection: 'cache',
     icon: Rocket,
@@ -120,12 +119,12 @@ const { items } = db.query({ chapter: 'Sets and logic', limit: 25 });
     id: 'browse-edit',
     title: '4. Auto-Detect Tables & Load Questions',
     summary:
-      'Any JSON, CSV, or decrypted .enc file in Git Database auto-detects its fields into a table. When question format fields are detected, click "Load Questions" to edit questions & options.',
+      'Any JSON, CSV, or decrypted .enc file in Git Database auto-detects its fields into a table. Encrypted files check manifest.json and always prompt for that file’s Master Key.',
     checklist: [
-      'Select Hosted / Server (.enc), any repo/local .enc file, or any .json/.csv table in Git Database.',
-      'VaultBank automatically scans fields and renders an editable, sortable, paginated Auto-Detected Data Table.',
+      'Select Encrypted File (.enc), any repo/local .enc file, or any .json/.csv table in Git Database.',
+      'Click Load manifest.json to inspect the target bankVersion and SHA-256 fingerprint, then enter that file’s Master Key to decrypt.',
+      'VaultBank automatically scans decrypted fields and renders an editable, sortable, paginated Auto-Detected Data Table.',
       'If your data matches { id, chapter_no, chapter, question, options }, a "Question Format Detected — Load Questions" option appears automatically.',
-      'Click + Add Question or Edit Qn / Options: Exam, Subject, Chapter, and Chapter # dropdowns show existing values first ("Use existing"), plus "+ Add new...".',
     ],
     tip: 'Even 40 MB+ .enc files decrypt in a Web Worker or browser memory without loading raw text into a textarea.',
     actionLabel: 'Go to Git Database',

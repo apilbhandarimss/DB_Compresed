@@ -895,7 +895,7 @@ export function GitDatabaseWorkspace({
                         aria-hidden="true"
                       />
                       <span className="truncate font-mono font-bold">
-                        Hosted / Server (.enc)
+                        Encrypted File (.enc)
                       </span>
                     </span>
                     <span

@@ -210,12 +210,16 @@ export class QuestionBankManager {
     return manifest;
   }
 
-  async inspectCacheAndSyncState(sourceBaseUrl: string): Promise<{
+  async inspectCacheAndSyncState(
+    sourceBaseUrl: string,
+    options?: { checkRemote?: boolean },
+  ): Promise<{
     stats: CacheStats;
     remoteManifest: BankManifest | null;
     cachedRecord: CachedBankRecord | null;
     phase: CachePhase;
   }> {
+    const checkRemote = options?.checkRemote ?? true;
     const storageInfo = await requestPersistentStorage();
     const cachedRecord = await getActiveCachedBank();
 
@@ -227,10 +231,12 @@ export class QuestionBankManager {
       integrityVerified = actualSha === cachedRecord.manifest.ciphertextSha256;
     }
 
-    try {
-      remoteManifest = await this.fetchRemoteManifest(sourceBaseUrl);
-    } catch {
-      // Offline or remote unreachable: still allow unlocking verified local cache
+    if (checkRemote && sourceBaseUrl.trim()) {
+      try {
+        remoteManifest = await this.fetchRemoteManifest(sourceBaseUrl);
+      } catch {
+        // Offline or remote unreachable: still allow unlocking verified local cache
+      }
     }
 
     const hasValidCache = Boolean(cachedRecord && integrityVerified);
@@ -381,28 +387,6 @@ export class QuestionBankManager {
     const data = (await resp.json()) as AccessRequestResponse & { message?: string };
     if (!resp.ok) {
       throw new Error(data.message || 'Access denied.');
-    }
-    this.sessionToken = data.sessionToken;
-    this.sessionInfo = data.session;
-    this.sessionSyncedAtMs = Date.now();
-    return {
-      session: data.session,
-      syncedAtClientMs: this.sessionSyncedAtMs,
-    };
-  }
-
-  async requestHostedBankSession(userId: string = 'question-bank'): Promise<{
-    session: SessionInfo;
-    syncedAtClientMs: number;
-  }> {
-    const resp = await fetch('/api/access/request', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'server-auto', userId }),
-    });
-    const data = (await resp.json()) as AccessRequestResponse & { message?: string };
-    if (!resp.ok) {
-      throw new Error(data.message || 'Unable to authorize automatic server key session.');
     }
     this.sessionToken = data.sessionToken;
     this.sessionInfo = data.session;

@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileText,
   FolderGit2,
   GitCommitHorizontal,
   KeyRound,
@@ -77,6 +78,16 @@ function getFileName(filePath: string): string {
   return idx === -1 ? filePath : filePath.slice(idx + 1);
 }
 
+function pickPairedManifestPath(encFilePath: string, candidates: string[]): string {
+  const folder = getParentFolder(encFilePath);
+  const baseNoExt = encFilePath.replace(/\.enc$/i, '');
+  const specificManifest = `${baseNoExt}.manifest.json`;
+  if (candidates.includes(specificManifest)) return specificManifest;
+  const folderManifest = folder ? `${folder}/manifest.json` : 'manifest.json';
+  if (candidates.includes(folderManifest)) return folderManifest;
+  return candidates.find((p) => p.endsWith('manifest.json')) || folderManifest;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -111,9 +122,6 @@ export function EncryptedEncEditor({
   onStageVerifiedFiles,
   onCommittedToGithub,
 }: EncryptedEncEditorProps) {
-  const folder = getParentFolder(encPath);
-  const defaultManifestPath = folder ? `${folder}/manifest.json` : 'manifest.json';
-
   const manifestCandidates = useMemo(
     () => repoFiles.filter((f) => f.path.toLowerCase().endsWith('.json')).map((f) => f.path),
     [repoFiles],
@@ -123,15 +131,15 @@ export function EncryptedEncEditor({
   const [loadSource, setLoadSource] = useState<'repo' | 'url' | 'local'>(
     hasRepoEncFile ? 'repo' : 'local',
   );
-  const [manifestPath, setManifestPath] = useState(
-    manifestCandidates.includes(defaultManifestPath)
-      ? defaultManifestPath
-      : manifestCandidates.find((p) => p.endsWith('manifest.json')) || defaultManifestPath,
+  const [manifestPath, setManifestPath] = useState(() =>
+    pickPairedManifestPath(encPath, manifestCandidates),
   );
   const [externalUrl, setExternalUrl] = useState('');
   const [localEncBytes, setLocalEncBytes] = useState<Uint8Array | null>(null);
   const [localEncName, setLocalEncName] = useState<string>('');
   const [localManifestText, setLocalManifestText] = useState<string>('');
+  const [inspectedManifest, setInspectedManifest] = useState<BankManifest | null>(null);
+  const [inspectingManifest, setInspectingManifest] = useState(false);
 
   const [masterKeyB64, setMasterKeyB64] = useState('');
   const [keyringJson, setKeyringJson] = useState('');
@@ -182,11 +190,15 @@ export function EncryptedEncEditor({
 
   useEffect(() => {
     setLoadSource(repoFiles.some((f) => f.path === encPath) ? 'repo' : 'local');
-    setManifestPath(
-      manifestCandidates.includes(defaultManifestPath)
-        ? defaultManifestPath
-        : manifestCandidates.find((p) => p.endsWith('manifest.json')) || defaultManifestPath,
-    );
+    setManifestPath(pickPairedManifestPath(encPath, manifestCandidates));
+    setMasterKeyB64('');
+    setKeyringJson('');
+    setEnvSnippet('');
+    setReencryptKeyB64('');
+    setLocalEncBytes(null);
+    setLocalEncName('');
+    setLocalManifestText('');
+    setInspectedManifest(null);
     setDecryptedManifest(null);
     setRawPayload(null);
     setQuestions([]);
@@ -338,6 +350,84 @@ export function EncryptedEncEditor({
     };
   }
 
+  const previewManifest = useMemo<BankManifest | null>(() => {
+    if (inspectedManifest) return inspectedManifest;
+    try {
+      if (loadSource === 'local' && localManifestText.trim()) {
+        const parsed = JSON.parse(localManifestText) as BankManifest;
+        return parsed.bankVersion && parsed.ivB64 ? parsed : null;
+      }
+      if (loadSource === 'repo') {
+        const cachedText = stagedChanges[manifestPath]?.content ?? fileContents[manifestPath];
+        if (cachedText?.trim()) {
+          const parsed = JSON.parse(cachedText) as BankManifest;
+          return parsed.bankVersion && parsed.ivB64 ? parsed : null;
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }, [inspectedManifest, loadSource, localManifestText, stagedChanges, manifestPath, fileContents]);
+
+  async function handleInspectManifestOnly() {
+    setInspectingManifest(true);
+    setErrorMsg(null);
+    try {
+      let rawJson: string | null = null;
+      if (loadSource === 'local') {
+        if (!localManifestText.trim()) {
+          throw new Error('Choose your local manifest.json file first.');
+        }
+        rawJson = localManifestText;
+      } else if (loadSource === 'url') {
+        const base = normalizeSourceBaseUrl(externalUrl);
+        const resp = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch manifest.json (HTTP ${resp.status}).`);
+        }
+        rawJson = await resp.text();
+      } else {
+        rawJson = stagedChanges[manifestPath]?.content ?? fileContents[manifestPath] ?? null;
+        if (!rawJson && mode === 'github' && selectedRepo) {
+          const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
+          try {
+            const r = await fetch(`${rawBase}/${manifestPath}`, { cache: 'no-store' });
+            if (r.ok) rawJson = await r.text();
+          } catch {
+            // fallback to API
+          }
+          if (!rawJson) {
+            const mf = await githubClient.readFile(
+              selectedRepo.owner,
+              selectedRepo.repo,
+              activeBranch,
+              manifestPath,
+              'utf8',
+            );
+            rawJson = mf.content;
+          }
+        }
+      }
+      if (!rawJson) {
+        throw new Error(`Could not locate ${manifestPath}.`);
+      }
+      const parsed = JSON.parse(rawJson) as BankManifest;
+      if (!parsed.bankVersion || !parsed.ivB64) {
+        throw new Error('Selected manifest.json is missing required cryptographic fields.');
+      }
+      setInspectedManifest(parsed);
+      setStatusMsg(
+        `Loaded manifest.json (version ${parsed.bankVersion}, file ${parsed.encryptedFileName || getFileName(encPath)}). Enter its Master Key below.`,
+      );
+    } catch (err) {
+      setInspectedManifest(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to read manifest.json.');
+    } finally {
+      setInspectingManifest(false);
+    }
+  }
+
   async function handleDecryptFile(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -345,9 +435,15 @@ export function EncryptedEncEditor({
     setStatusMsg(null);
     try {
       const { cipherBytes, manifest } = await loadEncAndManifestBytes();
+      setInspectedManifest(manifest);
       const keyring = keyringJson.trim()
         ? (JSON.parse(keyringJson) as Record<string, string>)
         : {};
+      if (!masterKeyB64.trim() && Object.keys(keyring).length === 0) {
+        throw new Error(
+          `Master key required for "${manifest.encryptedFileName || getFileName(encPath)}" (manifest version ${manifest.bankVersion}).`,
+        );
+      }
 
       const decrypted = await decryptLegacyEncryptedBank({
         manifest,
@@ -857,34 +953,57 @@ export function EncryptedEncEditor({
           </div>
 
           <div className="space-y-3 p-3.5">
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setLoadSource('repo')}
-                className={`px-2.5 py-1 text-xs font-semibold ${
-                  loadSource === 'repo' ? 'db-btn-primary' : 'db-btn'
-                }`}
-              >
-                From Repo
-              </button>
-              <button
-                type="button"
-                onClick={() => setLoadSource('url')}
-                className={`px-2.5 py-1 text-xs font-semibold ${
-                  loadSource === 'url' ? 'db-btn-primary' : 'db-btn'
-                }`}
-              >
-                Raw GitHub / CDN URL
-              </button>
-              <button
-                type="button"
-                onClick={() => setLoadSource('local')}
-                className={`px-2.5 py-1 text-xs font-semibold ${
-                  loadSource === 'local' ? 'db-btn-primary' : 'db-btn'
-                }`}
-              >
-                Local .enc File (40 MB+)
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadSource('repo');
+                    setInspectedManifest(null);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold ${
+                    loadSource === 'repo' ? 'db-btn-primary' : 'db-btn'
+                  }`}
+                >
+                  From Repo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadSource('url');
+                    setInspectedManifest(null);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold ${
+                    loadSource === 'url' ? 'db-btn-primary' : 'db-btn'
+                  }`}
+                >
+                  Raw GitHub / CDN URL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadSource('local');
+                    setInspectedManifest(null);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold ${
+                    loadSource === 'local' ? 'db-btn-primary' : 'db-btn'
+                  }`}
+                >
+                  Local .enc File (40 MB+)
+                </button>
+              </div>
+
+              {loadSource !== 'local' && (
+                <button
+                  type="button"
+                  disabled={inspectingManifest}
+                  onClick={() => void handleInspectManifestOnly()}
+                  className="db-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold text-[#000080] whitespace-nowrap"
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  {inspectingManifest ? 'Reading manifest.json...' : 'Load manifest.json'}
+                </button>
+              )}
             </div>
 
             {loadSource === 'repo' && (
@@ -898,7 +1017,11 @@ export function EncryptedEncEditor({
                     type="text"
                     required
                     value={manifestPath}
-                    onChange={(e) => setManifestPath(e.target.value)}
+                    onChange={(e) => {
+                      setManifestPath(e.target.value);
+                      setInspectedManifest(null);
+                      setMasterKeyB64('');
+                    }}
                     list="manifest-path-options"
                     className="db-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
                   />
@@ -924,7 +1047,11 @@ export function EncryptedEncEditor({
                   type="url"
                   required
                   value={externalUrl}
-                  onChange={(e) => setExternalUrl(e.target.value)}
+                  onChange={(e) => {
+                    setExternalUrl(e.target.value);
+                    setInspectedManifest(null);
+                    setMasterKeyB64('');
+                  }}
                   placeholder="https://raw.githubusercontent.com/owner/repo/main/dist-bank"
                   className="db-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
                 />
@@ -945,6 +1072,7 @@ export function EncryptedEncEditor({
                       f.arrayBuffer().then((buf) => {
                         setLocalEncBytes(new Uint8Array(buf));
                         setLocalEncName(`${f.name} (${formatBytes(buf.byteLength)})`);
+                        setMasterKeyB64('');
                       });
                     }}
                   />
@@ -966,7 +1094,11 @@ export function EncryptedEncEditor({
                     onChange={(e: ChangeEvent<HTMLInputElement>) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
-                      f.text().then((txt) => setLocalManifestText(txt));
+                      f.text().then((txt) => {
+                        setLocalManifestText(txt);
+                        setInspectedManifest(null);
+                        setMasterKeyB64('');
+                      });
                     }}
                   />
                   <button
@@ -981,17 +1113,45 @@ export function EncryptedEncEditor({
               </div>
             )}
 
+            {previewManifest ? (
+              <div className="border border-[#000080] bg-[#EEF4FC] p-2.5 font-mono text-[11px] text-black space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-bold text-[#000080]">
+                  <span>Paired manifest.json — Key Requirements</span>
+                  <span>version: {previewManifest.bankVersion}</span>
+                </div>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  <div>Target File: <strong>{previewManifest.encryptedFileName || getFileName(encPath)}</strong></div>
+                  <div>Cipher: <strong>{previewManifest.algorithm} · {previewManifest.compression}</strong></div>
+                  <div>Size: <strong>{formatBytes(previewManifest.plaintextBytes)} raw / {formatBytes(previewManifest.ciphertextBytes)} enc</strong></div>
+                  <div className="truncate">SHA-256: <strong>{previewManifest.ciphertextSha256.slice(0, 18)}…</strong></div>
+                </div>
+              </div>
+            ) : (
+              <div className="border border-[#808080] bg-[#FFFCE0] px-2.5 py-2 text-[11px] text-[#333333]">
+                Load or choose <code className="font-mono font-bold">manifest.json</code> to verify the required{' '}
+                <code className="font-mono">bankVersion</code> and enter the Master Key for{' '}
+                <code className="font-mono font-bold">{getFileName(encPath)}</code>.
+              </div>
+            )}
+
             <div>
               <label htmlFor="enc-master-key" className="block font-bold text-black">
-                BANK_MASTER_KEY_B64 (256-bit Base64)
+                {previewManifest
+                  ? `Master Key for "${previewManifest.encryptedFileName || getFileName(encPath)}" (version ${previewManifest.bankVersion})`
+                  : `Master Key for "${getFileName(encPath)}" (BANK_MASTER_KEY_B64)`}
               </label>
               <div className="relative mt-1">
                 <input
                   id="enc-master-key"
                   type={showKey ? 'text' : 'password'}
+                  required={!keyringJson.trim()}
                   value={masterKeyB64}
                   onChange={(e) => setMasterKeyB64(e.target.value)}
-                  placeholder="Enter 32-byte base64 key"
+                  placeholder={
+                    previewManifest
+                      ? `Enter 32-byte key for v${previewManifest.bankVersion}`
+                      : 'Enter 32-byte base64 key'
+                  }
                   className="db-input w-full py-1.5 pl-2.5 pr-8 font-mono text-xs"
                 />
                 <button

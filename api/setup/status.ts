@@ -25,8 +25,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (req.method === 'GET') {
     const passphraseConfigured = await isPassphraseConfigured();
     const masterKeyConfigured = isMasterKeyConfigured();
-    const autoUnlockAvailable =
-      masterKeyConfigured && process.env.DISABLE_AUTO_QUESTION_BANK !== '1';
+    const autoUnlockAvailable = false;
+    const browserSetupAllowed =
+      !passphraseConfigured && !masterKeyConfigured && process.env.VERCEL !== '1';
 
     const multiFallback = (() => {
       const raw = process.env.GITHUB_DATABASES_JSON?.trim();
@@ -54,7 +55,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       passphraseConfigured,
       masterKeyConfigured,
       autoUnlockAvailable,
-      requiresFirstRunSetup: !passphraseConfigured,
+      requiresFirstRunSetup: browserSetupAllowed,
       storageMode: sessionStore.getMode(),
       defaultSourceUrl,
     };
@@ -63,6 +64,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   if (req.method === 'POST') {
+    if (isMasterKeyConfigured() || process.env.VERCEL === '1') {
+      sendError(
+        res,
+        403,
+        'ENV_PASSPHRASE_REQUIRED',
+        'Browser passphrase claiming is disabled when a master key is configured on the server or Vercel deployment. Set ACCESS_PASSPHRASE_HASHES directly in Vercel Environment Variables if needed.',
+      );
+      return;
+    }
+
     // Locks permanently once ACCESS_PASSPHRASE_HASHES env var is set or already claimed
     if (await isPassphraseConfigured()) {
       sendError(

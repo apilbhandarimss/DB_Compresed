@@ -11,7 +11,6 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/http.ts';
-import { isMasterKeyConfigured } from '../_lib/keywrap.ts';
 import { sessionStore } from '../_lib/store.ts';
 import type { AccessRequestBody, AccessRequestResponse } from '../../src/shared/types.ts';
 
@@ -38,42 +37,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  if (body.mode === 'server-auto') {
-    if (!isMasterKeyConfigured() || process.env.DISABLE_AUTO_QUESTION_BANK === '1') {
-      sendError(
-        res,
-        503,
-        'AUTO_UNLOCK_UNAVAILABLE',
-        'Automatic Question Bank unlock requires BANK_MASTER_KEY_B64 or BANK_KEYRING_JSON configured on the server.',
-      );
-      return;
-    }
-
-    const rawAutoUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
-    const autoUserId = rawAutoUserId || 'question-bank';
-    if (autoUserId.length < 2 || autoUserId.length > 128 || !/^[a-zA-Z0-9._@+-]+$/.test(autoUserId)) {
-      sendError(
-        res,
-        400,
-        'INVALID_USER_ID',
-        'User ID must be 2–128 characters (letters, numbers, ., _, @, +, -).',
-      );
-      return;
-    }
-
-    const nowMs = Date.now();
-    const { token, payload, info } = issueNewSession(autoUserId, 'server-hosted-bank', nowMs);
-    const revoked = await sessionStore.isSessionRevoked(payload.sessionId, autoUserId, payload.issuedAt);
-    if (revoked) {
-      sendError(res, 403, 'USER_REVOKED', 'Access for this user has been revoked by an administrator.');
-      return;
-    }
-
-    const response: AccessRequestResponse = {
-      sessionToken: token,
-      session: info,
-    };
-    res.status(200).json(response);
+  if ((body as { mode?: string }).mode === 'server-auto') {
+    sendError(
+      res,
+      403,
+      'AUTO_UNLOCK_DISABLED',
+      'Automatic server master-key unlock is disabled. Decrypt each file directly with its Master Key per manifest.json or authenticate with a configured passphrase.',
+    );
     return;
   }
 

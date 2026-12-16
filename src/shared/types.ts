@@ -50,7 +50,7 @@ export interface BankManifest {
 export interface AccessRequestBody {
   userId?: string;
   passphrase?: string;
-  mode?: 'passphrase' | 'server-auto';
+  mode?: 'passphrase';
 }
 
 export interface SessionInfo {
