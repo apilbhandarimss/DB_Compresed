@@ -1,72 +1,162 @@
 # VaultBank
 
-Encrypted database and question-bank workstation backed by GitHub storage, AES-256-GCM encryption, client-side Web Worker indexing, IndexedDB caching, and an in-browser SQL console.
+**An encrypted database and question-bank workstation powered by GitHub.**
 
-## Overview
+VaultBank lets you store, access, query, and manage large datasets without relying on a traditional database server. It uses GitHub as a storage and distribution layer, AES-256-GCM for encryption, and browser-side processing to handle everything from decryption to indexing and SQL queries.
 
-VaultBank stores large structured datasets (such as compressed 70,000+ record JSON payloads) as encrypted `.enc` files paired with a `manifest.json` integrity descriptor. Files are fetched directly from GitHub (`raw.githubusercontent.com` or `cdn.jsdelivr.net`), connected repositories via GitHub OAuth, or local uploads, and decrypted strictly inside browser memory.
+A database containing 70,000+ records can be compressed, encrypted, distributed as a small collection of files, and queried directly in the browser.
 
-Key capabilities:
+The idea is simple: **your data lives in your repository, while the browser handles the actual database operations.**
 
-- **Direct GitHub Distribution & IndexedDB Cache**: Streams `bank.enc` and `manifest.json` from GitHub or CDN mirrors, verifies SHA-256 checksums and GCM AAD tags, and commits atomically to browser IndexedDB.
-- **SQL Console on Encrypted and Plaintext Files**: Select any `.enc`, `.json`, or `.csv` target file (or query across all loaded tables). Locked `.enc` files can be decrypted inline with a master key, queried/mutated with SQL (`SHOW TABLES`, `DESCRIBE`, `SELECT`, `GROUP BY`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`), and re-encrypted with round-trip verification before downloading, staging, or pushing to GitHub.
-- **Auto-Detected Data Table & Question Bank Views**: Inspects arbitrary JSON shapes (flat arrays, wrapped collections, grouped maps, nested maps, single objects) into editable tabular grids and activates Question Card / Question Table views with LaTeX rendering and sanitized SVG preview when question fields are detected.
-- **42-Hour Ephemeral ECDH Key Wrapping**: Optional server-signed sessions (`POST /api/access/request`, `POST /api/key/authorize`) wrap the 256-bit master key via ephemeral ECDH P-256 + HKDF-SHA-256 + AES-256-GCM into a non-extractable Web Crypto key in browser memory.
-- **Git Database Workspace & Account Keychain**: Connect GitHub OAuth to browse branches, edit JSON/CSV/SQL files, stage atomic multi-file commits, extract legacy `.env` + `.enc` archives, and store encrypted master key profiles in a private GitHub repository.
-- **Client SDK & REST Pipeline**: Drop-in browser client (`src/sdk/vaultbankClient.ts`) and Vercel-compatible `/api/*` endpoints so external web apps can query or mutate encrypted GitHub databases.
+## What it does
+
+### Encrypted storage and distribution
+
+VaultBank stores databases as encrypted `.enc` files alongside a `manifest.json` file containing metadata and integrity information.
+
+You can load a database directly from:
+- GitHub raw file URLs
+- jsDelivr CDN mirrors
+- Connected GitHub repositories
+- Local file uploads
+
+Once loaded, the browser verifies the file's SHA-256 checksum, decrypts it in memory, and makes it available for querying. Successfully loaded data can also be cached in IndexedDB for subsequent access.
+
+### SQL console
+
+VaultBank includes a SQL console that works with both encrypted and ordinary data files.
+
+You can open `.enc`, `.json`, and `.csv` files, inspect their contents, and query them using SQL. Encrypted files can be unlocked directly inside the console using a master key.
+
+Supported operations include:
+
+- `SHOW TABLES`, `DESCRIBE`
+- `SELECT`, `GROUP BY`
+- `INSERT`, `UPDATE`, `DELETE`
+- `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`
+
+Queries can run against individual files or across loaded tables.
+
+Changes to encrypted databases go through a re-encryption process with round-trip verification before they can be downloaded or pushed to GitHub.
+
+### Automatic data inspection
+
+Not every JSON file follows the same structure. VaultBank attempts to recognize different data layouts automatically, including:
+
+- Flat arrays of objects
+- Wrapped collections
+- Grouped records
+- Nested maps
+- Individual JSON objects
+
+Recognized data is presented in an editable table.
+
+When the data looks like a question bank, VaultBank also enables dedicated question views, including question cards and tables, with LaTeX rendering and sanitized SVG previews.
+
+### Temporary key access
+
+For deployments that require controlled access, VaultBank supports an optional session-based key authorization system.
+
+The process uses:
+
+- Ephemeral ECDH over P-256
+- HKDF-SHA-256 for key derivation
+- AES-256-GCM for key wrapping
+- HMAC-SHA-256 signed session tokens
+
+An authorized session can receive the wrapped master key, which is imported into the browser as a non-extractable Web Crypto key.
+
+Sessions expire after 42 hours by default. The server can also revoke sessions and clients.
+
+### GitHub workspace
+
+VaultBank isn't limited to reading databases. It also includes a GitHub workspace for managing the underlying files.
+
+After connecting your GitHub account, you can:
+
+- Browse repositories and branches.
+- Open and edit JSON, CSV, and SQL files.
+- Stage changes across multiple files.
+- Create atomic multi-file commits.
+- Extract legacy `.env` and `.enc` archives.
+- Manage encrypted master-key profiles in a private GitHub repository.
+
+This makes GitHub both the storage layer and the version-control system for your database.
+
+### Client SDK and API
+
+VaultBank also provides a standalone TypeScript client:
+
+`src/sdk/vaultbankClient.ts`
+
+External applications can use the SDK and REST API to access or modify databases without having to implement the entire encryption and data-handling pipeline themselves.
+
+The API includes authentication, access control, database operations, and session management. It is designed to work with Vercel deployments.
 
 ---
 
-## Project Structure
+## Project structure
 
 ```text
 api/
-  _lib/            Auth, ECDH key wrapping, GitHub Git Data API helpers, session store
-  _routes/         Auth, bank CRUD, GitHub tree/commit, and session lifecycle handlers
-  access/          POST /api/access/request (42h session token issuance)
-  admin/           POST /api/admin/revoke (session and client revocation)
-  key/             POST /api/key/authorize (ephemeral ECDH key wrap)
-  pipeline/        GET /api/pipeline/config
-  setup/           GET /api/setup/status
-dist-bank/         Sample encrypted bank.enc and manifest.json
-docs/              Deployment and security architecture notes
+  _lib/            Authentication, encryption and GitHub helpers
+  _routes/         API route handlers
+  access/          Session token issuance
+  admin/           Session and client revocation
+  key/             Ephemeral key authorization
+  pipeline/        Pipeline configuration endpoint
+  setup/           Deployment status endpoint
+
+dist-bank/         Sample encrypted database and manifest
+
+docs/              Deployment and security documentation
+
 src/
-  components/      UI panels (GitDatabaseWorkspace, SqlConsoleView, EncryptedEncEditor, HostedBankEncPanel, etc.)
-  lib/             AES-256-GCM browser crypto, SQL engine, dataset codecs, IndexedDB cache, GitHub client
-  sdk/             Standalone client SDK (vaultbankClient.ts)
-  shared/          Shared types, crypto constants, schema normalizer
-  workers/         Web Worker for background decryption, search, and indexing
-tools/             CLI utilities to generate keys, encrypt JSON banks, and verify .enc bundles
-tests/             Automated pipeline, SQL, codec, and Git DB test suites
-server.ts          Express + Vite dev server with local /demo-bank simulation
+  components/      Application UI components
+  lib/             Crypto, SQL, codecs, caching and GitHub
+  sdk/             Standalone client SDK
+  shared/          Shared types and constants
+  workers/         Background decryption, indexing and search
+
+tools/             Key generation, encryption and verification CLI
+
+tests/             Pipeline, SQL, codec and Git DB tests
+
+server.ts          Express + Vite development server
 ```
 
----
+## Getting started
 
-## Requirements
+### Requirements
 
-- Node.js 20+
+- Node.js 20 or later
 - npm
 
----
+### Run locally
 
-## Local Development
-
-1. Install dependencies:
+Clone the repository and install its dependencies:
 
 ```bash
 npm install
 ```
 
-2. Create a local `.env` file from `.env.example` and configure the variables you need (see Environment Variables below).
+Create a local environment file:
 
-3. Start the development server (runs Express + Vite on port `3000`):
+```bash
+cp .env.example .env
+```
+
+Configure whichever environment variables your setup requires.
+
+Start the development server:
 
 ```bash
 npm run dev
 ```
 
-4. Build for production or check TypeScript types:
+The Express and Vite development server runs on port `3000`.
+
+### Build and type checking
 
 ```bash
 npm run build
@@ -75,22 +165,33 @@ npm run lint
 
 ---
 
-## CLI Tools
+## CLI utilities
 
-Generate keys, secrets, and passphrase hashes:
+VaultBank includes command-line tools for preparing and verifying encrypted databases without using the browser.
+
+### Generate keys and secrets
+
+Generate a 256-bit master key:
 
 ```bash
-# Generate a 256-bit master key into a file
 npm run key:generate -- --key-file ./.secrets/master.key
+```
 
-# Print fresh SESSION_SIGNING_SECRET and ADMIN_API_SECRET values
+Generate fresh session-signing and admin secrets:
+
+```bash
 npm run key:generate -- --print-secrets
+```
 
-# Hash an access passphrase with scrypt
+Create a scrypt hash for an access passphrase:
+
+```bash
 npm run key:generate -- --hash-passphrase --id cohort-2026
 ```
 
-Encrypt a JSON file offline and verify the resulting bundle:
+### Encrypt a database
+
+You can encrypt a JSON database offline and produce the corresponding manifest:
 
 ```bash
 npm run encrypt:bank -- \
@@ -99,7 +200,13 @@ npm run encrypt:bank -- \
   --version 2026.12.15 \
   --compress gzip \
   --key-file ./.secrets/master.key
+```
 
+### Verify an encrypted database
+
+Verify the generated bundle before distributing it:
+
+```bash
 npm run verify:bank -- \
   --enc ./dist-bank/bank.enc \
   --manifest ./dist-bank/manifest.json \
@@ -110,36 +217,59 @@ npm run verify:bank -- \
 
 ## Testing
 
-Run the pipeline security tests and the Git DB / SQL / codec test suite:
+The project includes automated tests for the encryption pipeline, SQL engine, database codecs, and GitHub workspace.
+
+Run the pipeline tests:
 
 ```bash
 npm run test:pipeline
+```
+
+Run the Git DB tests:
+
+```bash
 npx tsx --test tests/gitdb.test.ts
 ```
 
 ---
 
-## Environment Variables
+## Configuration
 
-Configure these in `.env` locally or in your hosting provider's environment settings (`.env.example` lists the full set):
+VaultBank uses environment variables to configure encryption, authentication, storage, and deployment.
 
-| Variable | Purpose |
-| :--- | :--- |
-| `BANK_MASTER_KEY_B64` | Base64-encoded 32-byte AES-256-GCM master key kept on the server |
-| `BANK_KEYRING_JSON` | Optional JSON map of `bankVersion` to base64 key for key rotation |
-| `SESSION_SIGNING_SECRET` | Secret used to HMAC-SHA-256 sign 42-hour session tokens |
-| `ACCESS_PASSPHRASE_HASHES` | JSON array of salted `scrypt` passphrase records |
-| `VAULT_PASSPHRASE` | Optional fallback passphrase for local development or single-passphrase setups |
-| `ADMIN_API_SECRET` | Bearer secret required by `POST /api/admin/revoke` |
-| `GITHUB_BANK_URL` | Default raw GitHub or jsDelivr base URL for `manifest.json` and `bank.enc` |
-| `GITHUB_DATABASES_JSON` | Optional JSON map of named database URLs |
-| `VITE_GITHUB_BANK_BASE_URL` | Client-side default source URL (`/` relative or HTTPS URL) |
-| `GITHUB_CLIENT_ID` | GitHub OAuth app client ID for repository read/write access |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth app client secret |
-| `GITHUB_WRITE_TOKEN` | Optional server token for `/api/bank/*` write endpoints |
-| `ALLOWED_ORIGINS` | Comma-separated origins allowed for cross-origin SDK/API calls |
-| `KV_REST_API_URL` | Upstash / Vercel KV REST endpoint for durable revocation and replay protection |
-| `KV_REST_API_TOKEN` | Upstash / Vercel KV REST token |
-| `APP_URL` | Public base URL of the deployed application |
+| Variable | Description |
+|---|---|
+| `BANK_MASTER_KEY_B64` | Base64-encoded 32-byte AES-256-GCM master key. |
+| `BANK_KEYRING_JSON` | Optional mapping of database versions to encryption keys. |
+| `SESSION_SIGNING_SECRET` | Secret used to sign session tokens with HMAC-SHA-256. |
+| `ACCESS_PASSPHRASE_HASHES` | JSON array containing salted scrypt passphrase records. |
+| `VAULT_PASSPHRASE` | Optional passphrase for local development or simpler deployments. |
+| `ADMIN_API_SECRET` | Bearer secret required for administrative revocation. |
+| `GITHUB_BANK_URL` | Default GitHub raw or jsDelivr database URL. |
+| `GITHUB_DATABASES_JSON` | Optional configuration for multiple database sources. |
+| `VITE_GITHUB_BANK_BASE_URL` | Client-side default database source. |
+| `GITHUB_CLIENT_ID` | GitHub OAuth application client ID. |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth application client secret. |
+| `GITHUB_WRITE_TOKEN` | Optional server-side token for GitHub write operations. |
+| `ALLOWED_ORIGINS` | Origins permitted to access cross-origin API endpoints. |
+| `KV_REST_API_URL` | Upstash or Vercel KV endpoint for persistent session state. |
+| `KV_REST_API_TOKEN` | Authentication token for the KV service. |
+| `APP_URL` | Public URL of the deployed application. |
 
-See `docs/DEPLOYMENT_AND_SECURITY.md` for full deployment steps, key rotation instructions, and SDK integration examples.
+Not every variable is required. The exact configuration depends on whether you're running VaultBank locally, using public encrypted files, or deploying the full authorization and GitHub integration stack.
+
+For deployment instructions, key rotation, and SDK integration examples, see:
+
+`docs/DEPLOYMENT_AND_SECURITY.md`
+
+---
+
+## Design philosophy
+
+VaultBank takes a different approach to database distribution.
+
+Instead of requiring every dataset to live behind a dedicated database server, it uses GitHub for file storage and distribution while moving decryption, indexing, caching, and querying into the browser.
+
+This makes it possible to distribute relatively large databases using ordinary files while retaining encryption and version control.
+
+It isn't intended to replace PostgreSQL or other server-side database systems. It's built for a different use case: **portable, encrypted datasets that can be distributed, accessed, and managed without maintaining a traditional database infrastructure.**
