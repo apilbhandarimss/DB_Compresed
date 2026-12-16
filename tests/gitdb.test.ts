@@ -10,6 +10,7 @@ import {
   encryptBankClientSide,
   generateRandomMasterKeyB64,
   parseLegacyEnvText,
+  verifyEncryptedBankRoundTrip,
 } from '../src/lib/legacyBankExtractor.ts';
 import {
   sealKeystoreProfiles,
@@ -313,6 +314,71 @@ test('Encrypted GitHub account keychain seals and unseals master keys for extern
   await assert.rejects(unsealKeystoreProfiles(envelope, 'wrong-passphrase'));
   await assert.rejects(
     unsealKeystoreProfiles({ ...envelope, aad: 'tampered-aad' }, 'strong-vault-passphrase'),
+  );
+});
+
+test('Direct .enc editor workflow decrypts, edits, re-encrypts, and verifies round-trip decryption before pushing', async () => {
+  const keyB64 = generateRandomMasterKeyB64();
+  const initialJson = JSON.stringify([
+    { id: 1, name: 'Physics', active: true },
+    { id: 2, name: 'Chemistry', active: true },
+  ]);
+
+  const initialBundle = await encryptBankClientSide({
+    plaintextJsonText: initialJson,
+    masterKeyB64: keyB64,
+    bankVersion: '2026.12.16',
+    compression: 'gzip',
+    encryptedFileName: 'custom.enc',
+    allowAnyPayload: true,
+  });
+
+  const decrypted = await decryptLegacyEncryptedBank({
+    manifest: initialBundle.manifest,
+    ciphertextBuffer: initialBundle.ciphertextBytes,
+    masterKeyB64: keyB64,
+    allowAnyPayload: true,
+  });
+  assert.equal(decrypted.plaintextJsonText, initialJson);
+
+  const editedRows = JSON.parse(decrypted.plaintextJsonText) as Array<Record<string, unknown>>;
+  editedRows.push({ id: 3, name: 'Mathematics', active: true });
+  const editedJson = `${JSON.stringify(editedRows, null, 2)}\n`;
+
+  const updatedBundle = await encryptBankClientSide({
+    plaintextJsonText: editedJson,
+    masterKeyB64: keyB64,
+    bankVersion: '2026.12.16-rev1',
+    compression: 'gzip',
+    encryptedFileName: 'custom.enc',
+    allowAnyPayload: true,
+  });
+
+  const verified = await verifyEncryptedBankRoundTrip({
+    bundle: updatedBundle,
+    masterKeyB64: keyB64,
+    expectedPlaintextText: editedJson,
+    allowAnyPayload: true,
+  });
+  assert.equal(verified.verified, true);
+  assert.equal(verified.plaintextSha256, updatedBundle.manifest.plaintextSha256);
+
+  const wrongKey = generateRandomMasterKeyB64();
+  await assert.rejects(
+    verifyEncryptedBankRoundTrip({
+      bundle: updatedBundle,
+      masterKeyB64: wrongKey,
+      expectedPlaintextText: editedJson,
+      allowAnyPayload: true,
+    }),
+  );
+  await assert.rejects(
+    verifyEncryptedBankRoundTrip({
+      bundle: updatedBundle,
+      masterKeyB64: keyB64,
+      expectedPlaintextText: initialJson,
+      allowAnyPayload: true,
+    }),
   );
 });
 

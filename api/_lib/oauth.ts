@@ -35,12 +35,21 @@ function sha256Hex(value: string): string {
 export function getAppUrl(req?: ApiRequest): string {
   const explicit = process.env['APP_URL']?.trim();
   if (explicit) {
-    return explicit.replace(/\/+$/, '');
+    try {
+      const parsed = new URL(explicit);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return explicit.replace(/\/+$/, '');
+      }
+    } catch {
+      // Ignore placeholder or malformed APP_URL values (e.g. "MY_APP_URL")
+    }
   }
   if (process.env['VERCEL'] === '1') {
-    const forwardedHost = req ? getHeader(req, 'x-forwarded-host') || getHeader(req, 'host') : undefined;
+    const rawHost = req ? getHeader(req, 'x-forwarded-host') || getHeader(req, 'host') : undefined;
+    const forwardedHost = rawHost?.split(',')[0]?.trim();
     if (forwardedHost) {
-      return `https://${forwardedHost}`;
+      const proto = forwardedHost.startsWith('localhost') ? 'http' : 'https';
+      return `${proto}://${forwardedHost}`;
     }
     const vercelHost =
       process.env['VERCEL_PROJECT_PRODUCTION_URL']?.trim() ||

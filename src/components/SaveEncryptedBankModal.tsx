@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Download, Eye, EyeOff, FolderGit2, Lock, X } from 'lucide-react';
+import { CheckCircle2, Download, Eye, EyeOff, FolderGit2, Lock, ShieldCheck, X } from 'lucide-react';
 import { githubClient, type RepoSummary } from '../lib/githubClient.ts';
 import {
   encryptBankClientSide,
   generateRandomMasterKeyB64,
+  verifyEncryptedBankRoundTrip,
   type EncryptedBankBundle,
+  type RoundTripVerifyResult,
 } from '../lib/legacyBankExtractor.ts';
 import type { BankCompression } from '../shared/types.ts';
 
@@ -59,6 +61,7 @@ export function SaveEncryptedBankModal({
   const [showKey, setShowKey] = useState(false);
 
   const [bundle, setBundle] = useState<EncryptedBankBundle | null>(null);
+  const [roundTripVerify, setRoundTripVerify] = useState<RoundTripVerifyResult | null>(null);
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [githubConnected, setGithubConnected] = useState(false);
   const [targetRepoFullName, setTargetRepoFullName] = useState(
@@ -101,6 +104,7 @@ export function SaveEncryptedBankModal({
     e.preventDefault();
     setError(null);
     setStatus(null);
+    setRoundTripVerify(null);
     setBusy(true);
     try {
       const { rawPayload } = await onExportPayload();
@@ -111,19 +115,30 @@ export function SaveEncryptedBankModal({
         bankVersion,
         compression,
       });
+      const verified = await verifyEncryptedBankRoundTrip({
+        bundle: encrypted,
+        masterKeyB64,
+        expectedPlaintextText: jsonText,
+      });
       setBundle(encrypted);
+      setRoundTripVerify(verified);
       setStatus(
-        `Encrypted ${encrypted.manifest.questionCount} questions (${encrypted.manifest.ciphertextBytes} bytes).`,
+        `Encrypted ${encrypted.manifest.questionCount} questions (${encrypted.manifest.ciphertextBytes} bytes) and passed round-trip decrypt check.`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Encryption failed.');
+      setBundle(null);
+      setRoundTripVerify(null);
+      setError(err instanceof Error ? err.message : 'Encryption / decrypt check failed.');
     } finally {
       setBusy(false);
     }
   }
 
   async function handleCommitToGitHub() {
-    if (!bundle) return;
+    if (!bundle || !roundTripVerify) {
+      setError('Run Re-Encrypt & Test Decrypt verification before pushing to GitHub.');
+      return;
+    }
     if (bundle.ciphertextBase64.length > 2_800_000) {
       setError(
         'Encrypted bank exceeds the ~2.8 MB serverless commit limit. Download bank.enc & manifest.json and push directly with Git.',
@@ -266,7 +281,7 @@ export function SaveEncryptedBankModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
           >
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            {busy ? 'Encrypting...' : 'Build Encrypted Bundle (AES-256-GCM)'}
+            {busy ? 'Encrypting & Verifying Decrypt...' : 'Encrypt & Verify Decrypt (AES-256-GCM)'}
           </button>
         </form>
 
@@ -281,8 +296,17 @@ export function SaveEncryptedBankModal({
           </div>
         )}
 
-        {bundle && (
+        {bundle && roundTripVerify && (
           <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                Pre-Push Decrypt Verification Passed
+              </div>
+              <div className="font-mono text-[11px] text-emerald-800">
+                AES-256-GCM decrypt + SHA-256 ({roundTripVerify.plaintextSha256.slice(0, 14)}…) + AAD verified
+              </div>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

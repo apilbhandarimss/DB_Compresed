@@ -106,7 +106,9 @@ export function GitHistoryView({
                   </div>
                   {previewPath === change.path && change.content !== undefined && (
                     <pre className="max-h-60 overflow-auto border-t border-slate-100 bg-slate-950 p-4 font-mono text-[11px] leading-relaxed text-slate-100">
-                      {change.content}
+                      {change.encoding === 'base64'
+                        ? `[Binary base64 payload — ${change.content.length.toLocaleString()} base64 chars, AES-256-GCM encrypted]`
+                        : change.content}
                     </pre>
                   )}
                 </div>

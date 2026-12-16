@@ -6,12 +6,14 @@ import {
   GitCommitHorizontal,
   History,
   KeyRound,
+  Lock,
   Plus,
   RefreshCw,
   Table2,
   Terminal,
   Upload,
 } from 'lucide-react';
+import { EncryptedEncEditor } from './EncryptedEncEditor.tsx';
 import { GitHistoryView } from './GitHistoryView.tsx';
 import { GitTableEditor, type ActiveTableFile } from './GitTableEditor.tsx';
 import { LegacyBankExtractorPanel } from './LegacyBankExtractorPanel.tsx';
@@ -259,6 +261,10 @@ export function GitDatabaseWorkspace({
     setBannerError(null);
     setActiveFilePath(path);
     setSubTab('tables');
+
+    if (inferFormat(path) === 'enc') {
+      return;
+    }
 
     if (fileContents[path] !== undefined || stagedChanges[path]?.content !== undefined) {
       return;
@@ -601,7 +607,7 @@ export function GitDatabaseWorkspace({
       : `${sandbox.owner}/${sandbox.repo}`;
 
   const dataAndSqlFiles = repoFiles.filter(
-    (f) => f.format === 'json' || f.format === 'csv' || f.format === 'sql',
+    (f) => f.format === 'json' || f.format === 'csv' || f.format === 'sql' || f.format === 'enc',
   );
 
   return (
@@ -729,17 +735,31 @@ export function GitDatabaseWorkspace({
                 <input
                   ref={importInputRef}
                   type="file"
-                  accept=".json,.csv,.sql"
+                  accept=".json,.csv,.sql,.enc"
                   className="hidden"
                   onChange={(e: ChangeEvent<HTMLInputElement>) => {
                     const f = e.target.files?.[0];
                     if (!f) return;
-                    f.text().then((txt) => {
-                      const targetPath = `tables/${f.name}`;
-                      handleUpdateFileContent(targetPath, txt);
-                      setActiveFilePath(targetPath);
-                      setSubTab('tables');
-                    });
+                    if (f.name.toLowerCase().endsWith('.enc')) {
+                      f.arrayBuffer().then((buf) => {
+                        const bytes = new Uint8Array(buf);
+                        let bin = '';
+                        for (let i = 0; i < bytes.length; i += 0x8000) {
+                          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                        }
+                        const targetPath = `dist-bank/${f.name}`;
+                        handleUpdateFileContent(targetPath, btoa(bin), 'base64');
+                        setActiveFilePath(targetPath);
+                        setSubTab('tables');
+                      });
+                    } else {
+                      f.text().then((txt) => {
+                        const targetPath = `tables/${f.name}`;
+                        handleUpdateFileContent(targetPath, txt);
+                        setActiveFilePath(targetPath);
+                        setSubTab('tables');
+                      });
+                    }
                     e.target.value = '';
                   }}
                 />
@@ -845,6 +865,8 @@ export function GitDatabaseWorkspace({
                           <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
                         ) : f.format === 'sql' ? (
                           <FileText className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                        ) : f.format === 'enc' ? (
+                          <Lock className="h-3.5 w-3.5 shrink-0 text-sky-500" aria-hidden="true" />
                         ) : (
                           <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
                         )}
@@ -878,18 +900,40 @@ export function GitDatabaseWorkspace({
         </aside>
 
         <div className="min-w-0 space-y-4">
-          {subTab === 'tables' && (
-            <GitTableEditor
-              file={activeFile}
-              loadingFile={loadingFile}
-              onUpdateContent={handleUpdateFileContent}
-              onDeleteFile={handleDeleteFile}
-              onImportAsNewTable={(filename, content) => {
-                handleUpdateFileContent(filename, content);
-                setActiveFilePath(filename);
-              }}
-            />
-          )}
+          {subTab === 'tables' &&
+            (activeFilePath && inferFormat(activeFilePath) === 'enc' ? (
+              <EncryptedEncEditor
+                encPath={activeFilePath}
+                mode={mode}
+                selectedRepo={selectedRepo}
+                activeBranch={activeBranch}
+                repoFiles={repoFiles}
+                fileContents={fileContents}
+                stagedChanges={stagedChanges}
+                onStageVerifiedFiles={(changes, notice) => {
+                  handleStageManyFiles(changes, undefined, notice);
+                  setSubTab('history');
+                }}
+                onCommittedToGithub={async (notice) => {
+                  setStagedChanges({});
+                  if (selectedRepo) {
+                    await loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch);
+                  }
+                  setBannerNotice(notice);
+                }}
+              />
+            ) : (
+              <GitTableEditor
+                file={activeFile}
+                loadingFile={loadingFile}
+                onUpdateContent={handleUpdateFileContent}
+                onDeleteFile={handleDeleteFile}
+                onImportAsNewTable={(filename, content) => {
+                  handleUpdateFileContent(filename, content);
+                  setActiveFilePath(filename);
+                }}
+              />
+            ))}
 
           {subTab === 'sql' && (
             <SqlConsoleView

@@ -268,8 +268,15 @@ export async function decryptLegacyEncryptedBank(params: {
   ciphertextBuffer: ArrayBuffer | Uint8Array;
   masterKeyB64?: string;
   keyring?: Record<string, string>;
+  allowAnyPayload?: boolean;
 }): Promise<DecryptedBankOutput> {
-  const { manifest, ciphertextBuffer, masterKeyB64 = '', keyring = {} } = params;
+  const {
+    manifest,
+    ciphertextBuffer,
+    masterKeyB64 = '',
+    keyring = {},
+    allowAnyPayload = false,
+  } = params;
 
   if (!manifest || !manifest.bankVersion || !manifest.ivB64 || !manifest.ciphertextSha256) {
     throw new Error('Manifest is missing required encryption metadata.');
@@ -358,8 +365,24 @@ export async function decryptLegacyEncryptedBank(params: {
   }
 
   const plaintextJsonText = new TextDecoder().decode(plainBytes);
-  const rawPayload = JSON.parse(plaintextJsonText) as unknown;
-  const questions = normalizeBankPayload(rawPayload);
+  let rawPayload: unknown = plaintextJsonText;
+  let questions: QuestionRecord[] = [];
+  if (allowAnyPayload) {
+    try {
+      rawPayload = JSON.parse(plaintextJsonText) as unknown;
+      try {
+        questions = normalizeBankPayload(rawPayload);
+      } catch {
+        questions = [];
+      }
+    } catch {
+      rawPayload = plaintextJsonText;
+      questions = [];
+    }
+  } else {
+    rawPayload = JSON.parse(plaintextJsonText) as unknown;
+    questions = normalizeBankPayload(rawPayload);
+  }
 
   return {
     manifest,
@@ -379,6 +402,7 @@ export async function encryptBankClientSide(params: {
   bankVersion: string;
   compression?: BankCompression;
   encryptedFileName?: string;
+  allowAnyPayload?: boolean;
 }): Promise<EncryptedBankBundle> {
   const {
     plaintextJsonText,
@@ -386,13 +410,28 @@ export async function encryptBankClientSide(params: {
     bankVersion,
     compression = 'gzip',
     encryptedFileName = 'bank.enc',
+    allowAnyPayload = false,
   } = params;
 
   const version = bankVersion.trim();
   if (!version) throw new Error('bankVersion is required.');
 
-  const parsed = JSON.parse(plaintextJsonText) as unknown;
-  const normalized = normalizeBankPayload(parsed);
+  let normalized: QuestionRecord[] = [];
+  if (allowAnyPayload) {
+    try {
+      const parsed = JSON.parse(plaintextJsonText) as unknown;
+      try {
+        normalized = normalizeBankPayload(parsed);
+      } catch {
+        normalized = Array.isArray(parsed) ? (parsed as QuestionRecord[]) : [];
+      }
+    } catch {
+      normalized = [];
+    }
+  } else {
+    const parsed = JSON.parse(plaintextJsonText) as unknown;
+    normalized = normalizeBankPayload(parsed);
+  }
 
   const plainBytes = new TextEncoder().encode(plaintextJsonText);
   const plaintextSha256 = await sha256HexBytes(plainBytes);
@@ -454,6 +493,58 @@ export async function encryptBankClientSide(params: {
     manifestJsonText: `${JSON.stringify(manifest, null, 2)}\n`,
     ciphertextBytes: ciphertextWithTag,
     ciphertextBase64: bytesToBase64(ciphertextWithTag),
+  };
+}
+
+export interface RoundTripVerifyResult {
+  verified: true;
+  ciphertextSha256: string;
+  plaintextSha256: string;
+  ciphertextBytes: number;
+  plaintextBytes: number;
+  questionCount: number;
+  compression: BankCompression;
+  aad: string;
+}
+
+/**
+ * Mandatory pre-push round-trip decrypt verification:
+ * Decrypts the freshly encrypted .enc bundle using the target master key,
+ * verifies ciphertext SHA-256, manifest AAD, AES-256-GCM auth tag, gunzip,
+ * plaintext SHA-256, and exact byte-for-byte plaintext equality.
+ */
+export async function verifyEncryptedBankRoundTrip(params: {
+  bundle: EncryptedBankBundle;
+  masterKeyB64: string;
+  expectedPlaintextText: string;
+  allowAnyPayload?: boolean;
+}): Promise<RoundTripVerifyResult> {
+  const { bundle, masterKeyB64, expectedPlaintextText, allowAnyPayload = false } = params;
+  const decrypted = await decryptLegacyEncryptedBank({
+    manifest: bundle.manifest,
+    ciphertextBuffer: bundle.ciphertextBytes,
+    masterKeyB64,
+    allowAnyPayload,
+  });
+
+  if (decrypted.plaintextJsonText !== expectedPlaintextText) {
+    throw new Error(
+      'Pre-push decrypt verification failed: decrypted plaintext does not match edited content.',
+    );
+  }
+  if (decrypted.manifest.plaintextSha256 !== bundle.manifest.plaintextSha256) {
+    throw new Error('Pre-push decrypt verification failed: plaintext SHA-256 mismatch.');
+  }
+
+  return {
+    verified: true,
+    ciphertextSha256: bundle.manifest.ciphertextSha256,
+    plaintextSha256: bundle.manifest.plaintextSha256,
+    ciphertextBytes: bundle.manifest.ciphertextBytes,
+    plaintextBytes: bundle.manifest.plaintextBytes,
+    questionCount: bundle.manifest.questionCount,
+    compression: bundle.manifest.compression,
+    aad: bundle.manifest.aad,
   };
 }
 
