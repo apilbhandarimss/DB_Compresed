@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderGit2, GitBranch, LogOut, Plus, RefreshCw, Search } from 'lucide-react';
-import type { AuthStatus, RepoSummary } from '../lib/githubClient.ts';
+import { githubClient, type AuthStatus, type RepoSummary } from '../lib/githubClient.ts';
 
 interface RepoWorkspacePanelProps {
   authStatus: AuthStatus | null;
@@ -92,13 +92,9 @@ export function RepoWorkspacePanel({
     setOauthError(null);
     setConnecting(true);
     try {
-      const resp = await fetch('/api/auth/url', { credentials: 'include' });
-      const data = (await resp.json()) as { url?: string; message?: string };
-      if (!resp.ok || !data.url) {
-        throw new Error(data.message || 'Failed to get GitHub authorization URL.');
-      }
+      const { url } = await githubClient.getAuthUrl();
 
-      const popup = window.open(data.url, 'oauth_popup', 'width=620,height=720');
+      const popup = window.open(url, 'oauth_popup', 'width=620,height=720');
       if (!popup) {
         setConnecting(false);
         setOauthError('Please allow popups for this site to connect GitHub.');
@@ -113,12 +109,9 @@ export function RepoWorkspacePanel({
         popupRef.current = null;
         setConnecting(false);
         try {
-          const statusResp = await fetch('/api/auth/status', { credentials: 'include' });
-          if (statusResp.ok) {
-            const st = (await statusResp.json()) as { connected: boolean };
-            if (st.connected) {
-              await onAuthChanged();
-            }
+          const st = await githubClient.getAuthStatus();
+          if (st.connected) {
+            await onAuthChanged();
           }
         } catch {
           // Ignore transient status check errors when popup closes

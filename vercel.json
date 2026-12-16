@@ -30,7 +30,6 @@
   "rewrites": [
     { "source": "/auth/callback", "destination": "/api/auth/callback" },
     { "source": "/auth/callback/", "destination": "/api/auth/callback" },
-    { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/((?!api/|auth/callback).*)", "destination": "/index.html" }
   ]
 }

@@ -119,14 +119,39 @@ export function createInitialSandboxState(): SandboxDatabaseState {
   };
 }
 
+async function parseApiJson<T>(resp: Response, fallbackError: string): Promise<T> {
+  const raw = await resp.text();
+  const contentType = resp.headers.get('content-type') || '';
+  if (!raw.trim()) {
+    if (!resp.ok) {
+      throw new Error(`${fallbackError} (HTTP ${resp.status})`);
+    }
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    if (contentType.includes('text/html') || raw.trimStart().startsWith('<')) {
+      throw new Error(
+        `API route returned HTML instead of JSON (HTTP ${resp.status}). Ensure /api serverless routes are deployed and not rewritten to index.html.`,
+      );
+    }
+    throw new Error(`${fallbackError} (HTTP ${resp.status}): ${raw.slice(0, 140)}`);
+  }
+}
+
 export const githubClient = {
   async getAuthStatus(): Promise<AuthStatus> {
     const resp = await fetch('/api/auth/status', {
       credentials: 'include',
       cache: 'no-store',
     });
-    if (!resp.ok) throw new Error('Unable to check GitHub connection status.');
-    return (await resp.json()) as AuthStatus;
+    const data = await parseApiJson<AuthStatus & { message?: string }>(
+      resp,
+      'Unable to check GitHub connection status',
+    );
+    if (!resp.ok) throw new Error(data.message || 'Unable to check GitHub connection status.');
+    return data;
   },
 
   async getAuthUrl(): Promise<{ url: string }> {
@@ -134,7 +159,10 @@ export const githubClient = {
       credentials: 'include',
       cache: 'no-store',
     });
-    const data = (await resp.json()) as { url?: string; message?: string };
+    const data = await parseApiJson<{ url?: string; message?: string }>(
+      resp,
+      'Unable to start GitHub OAuth flow',
+    );
     if (!resp.ok || !data.url) {
       throw new Error(data.message || 'Unable to start GitHub OAuth flow.');
     }
@@ -154,7 +182,10 @@ export const githubClient = {
       credentials: 'include',
       cache: 'no-store',
     });
-    const data = (await resp.json()) as { repos?: RepoSummary[]; message?: string };
+    const data = await parseApiJson<{ repos?: RepoSummary[]; message?: string }>(
+      resp,
+      'Failed to load repositories',
+    );
     if (!resp.ok) throw new Error(data.message || 'Failed to load repositories.');
     return data.repos || [];
   },
@@ -171,7 +202,10 @@ export const githubClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    const data = (await resp.json()) as { repo?: RepoSummary; message?: string };
+    const data = await parseApiJson<{ repo?: RepoSummary; message?: string }>(
+      resp,
+      'Failed to create repository',
+    );
     if (!resp.ok || !data.repo) {
       throw new Error(data.message || 'Failed to create repository.');
     }
@@ -185,7 +219,10 @@ export const githubClient = {
       credentials: 'include',
       cache: 'no-store',
     });
-    const data = (await resp.json()) as RepoOverview & { message?: string };
+    const data = await parseApiJson<RepoOverview & { message?: string }>(
+      resp,
+      'Failed to load repository files',
+    );
     if (!resp.ok) throw new Error(data.message || 'Failed to load repository files.');
     return data;
   },
@@ -203,14 +240,14 @@ export const githubClient = {
       credentials: 'include',
       cache: 'no-store',
     });
-    const data = (await resp.json()) as {
+    const data = await parseApiJson<{
       path: string;
       sha: string;
       size: number;
       content: string;
       encoding?: 'utf8' | 'base64';
       message?: string;
-    };
+    }>(resp, `Failed to read ${path}`);
     if (!resp.ok) throw new Error(data.message || `Failed to read ${path}.`);
     return data;
   },
@@ -227,7 +264,10 @@ export const githubClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ owner, repo, fromBranch, newBranch }),
     });
-    const data = (await resp.json()) as { branch: string; sha: string; message?: string };
+    const data = await parseApiJson<{ branch: string; sha: string; message?: string }>(
+      resp,
+      'Failed to create branch',
+    );
     if (!resp.ok) throw new Error(data.message || 'Failed to create branch.');
     return data;
   },
@@ -245,13 +285,12 @@ export const githubClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    const data = (await resp.json()) as {
+    const data = await parseApiJson<{
       commitSha: string;
       commitUrl: string;
       message: string;
       filesCommitted: number;
-      message_err?: string;
-    } & { message?: string };
+    } & { message?: string }>(resp, 'Commit failed');
     if (!resp.ok) {
       throw new Error((data as { message?: string }).message || 'Commit failed.');
     }
