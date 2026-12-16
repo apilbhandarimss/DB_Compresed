@@ -1332,6 +1332,31 @@ const { items, total } = db.query({ subject: 'Physics', difficulty: 'medium', li
                           <td className="px-4 py-2.5 text-slate-700">Ephemeral ECDH wrap of server master key (&lt; 1 KB)</td>
                         </tr>
                         <tr>
+                          <td className="px-4 py-2.5 font-mono text-slate-900">/api/bank/questions</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">GET / POST</td>
+                          <td className="px-4 py-2.5 text-slate-700">Search, filter, or fetch by ID (Passphrase or Bearer auth)</td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-mono text-slate-900">/api/bank/add</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">POST</td>
+                          <td className="px-4 py-2.5 text-slate-700">Add question(s) → re-encrypt → decrypt check → push GitHub</td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-mono text-slate-900">/api/bank/update</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">POST / PATCH</td>
+                          <td className="px-4 py-2.5 text-slate-700">Edit question text, single option, or answer → verify → push</td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-mono text-slate-900">/api/bank/delete</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">POST / DELETE</td>
+                          <td className="px-4 py-2.5 text-slate-700">Delete question(s) by ID → re-encrypt → verify → push</td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-mono text-slate-900">/api/bank/mutate</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">POST</td>
+                          <td className="px-4 py-2.5 text-slate-700">Atomic batch add + update + delete in a single Git commit</td>
+                        </tr>
+                        <tr>
                           <td className="px-4 py-2.5 font-mono text-slate-900">/api/session/validate</td>
                           <td className="px-4 py-2.5 font-mono text-slate-600">POST</td>
                           <td className="px-4 py-2.5 text-slate-700">Verify server clock & revocation status</td>
@@ -1343,6 +1368,55 @@ const { items, total } = db.query({ subject: 'Physics', difficulty: 'medium', li
                         </tr>
                       </tbody>
                     </table>
+                  </div>
+
+                  <div className="mt-6 space-y-2.5">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Edit Encrypted <code className="text-xs">.enc</code> Question Bank via Passphrase API
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Authenticate with <code className="font-mono">X-Vault-Passphrase</code> (or{' '}
+                      <code className="font-mono">Authorization: Bearer &lt;token&gt;</code> from{' '}
+                      <code className="font-mono">/api/access/request</code>). Set{' '}
+                      <code className="font-mono">GITHUB_WRITE_TOKEN</code> on Vercel (or pass{' '}
+                      <code className="font-mono">X-GitHub-Token</code>) so verified edits push automatically to GitHub.
+                    </p>
+                    <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+{`# 1. Search questions (paginated, fast even on 70k+ question .enc files)
+curl -H "X-Vault-Passphrase: YOUR_PASSPHRASE" \\
+  "${typeof window !== 'undefined' ? window.location.origin : 'https://your-vault.vercel.app'}/api/bank/questions?search=Sets&page=1&pageSize=10"
+
+# 2. Add a question (encrypts + runs round-trip decrypt check + commits to GitHub)
+curl -X POST "${typeof window !== 'undefined' ? window.location.origin : 'https://your-vault.vercel.app'}/api/bank/add" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Vault-Passphrase: YOUR_PASSPHRASE" \\
+  -d '{
+    "question": {
+      "id": "3cef6a446e41",
+      "chapter_no": "1.1",
+      "chapter": "Sets and logic",
+      "question": "On the set $A = \\\\{1, 2, 3\\\\}$, the relation $R$ is",
+      "options": [
+        "an equivalence relation",
+        "reflexive and transitive but not symmetric",
+        "reflexive and symmetric but not transitive",
+        "symmetric and transitive but not reflexive"
+      ]
+    }
+  }'
+
+# 3. Edit an option or question text by ID
+curl -X PATCH "${typeof window !== 'undefined' ? window.location.origin : 'https://your-vault.vercel.app'}/api/bank/update" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Vault-Passphrase: YOUR_PASSPHRASE" \\
+  -d '{"id":"3cef6a446e41","optionUpdates":{"2":"reflexive and symmetric only"},"answer":"reflexive and symmetric only"}'
+
+# 4. Delete a question by ID
+curl -X POST "${typeof window !== 'undefined' ? window.location.origin : 'https://your-vault.vercel.app'}/api/bank/delete" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Vault-Passphrase: YOUR_PASSPHRASE" \\
+  -d '{"id":"3cef6a446e41"}'`}
+                    </pre>
                   </div>
                 </div>
               </div>

@@ -35,7 +35,13 @@ import {
   sealSessionCookie,
   unsealSessionCookie,
 } from '../api/_lib/oauth.ts';
-import type { ApiRequest } from '../api/_lib/http.ts';
+import {
+  registerLocalDemoBankAdapter,
+  validateAndNormalizeBankSourceUrl,
+} from '../api/_lib/bankApi.ts';
+import bankRouterHandler from '../api/bank/[...slug].ts';
+import accessRequestHandler from '../api/access/request.ts';
+import type { ApiRequest, ApiResponse } from '../api/_lib/http.ts';
 
 test('CSV codec round-trips quoted commas, escaped quotes, and typed primitives', () => {
   const csv = [
@@ -473,5 +479,209 @@ test('Nested .enc question workflow preserves exam/subject schema across add, ed
   assert.equal(verify.questionCount, 2);
 });
 
+function invokeHandler(
+  handler: (req: ApiRequest, res: ApiResponse) => Promise<void>,
+  opts: {
+    method?: string;
+    url: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+    query?: Record<string, string | string[]>;
+  },
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    let statusCode = 200;
+    const responseHeaders = new Map<string, string | string[]>();
+    const req: ApiRequest = {
+      method: opts.method || 'GET',
+      url: opts.url,
+      headers: opts.headers || {},
+      body: opts.body,
+      query: opts.query,
+    };
+    const res: ApiResponse = {
+      status(code: number) {
+        statusCode = code;
+        return res;
+      },
+      setHeader(name: string, value: string | string[]) {
+        responseHeaders.set(name.toLowerCase(), value);
+      },
+      json(data: unknown) {
+        resolve({ status: statusCode, body: (data || {}) as Record<string, unknown> });
+      },
+      end() {
+        resolve({ status: statusCode, body: {} });
+      },
+    };
+    handler(req, res).catch(reject);
+  });
+}
 
+test('Passphrase Bank API enforces auth, blocks SSRF URLs, and supports query, add, option update, delete, and verified re-encryption', async () => {
+  // SSRF checks
+  assert.throws(() => validateAndNormalizeBankSourceUrl('http://raw.githubusercontent.com/a/b/c'));
+  assert.throws(() => validateAndNormalizeBankSourceUrl('https://127.0.0.1:8080/bank'));
+  assert.throws(() => validateAndNormalizeBankSourceUrl('https://169.254.169.254/latest/meta-data'));
+  assert.throws(() => validateAndNormalizeBankSourceUrl('https://evil.example.com/bank'));
+  assert.equal(
+    validateAndNormalizeBankSourceUrl('https://github.com/org/repo/tree/main/dist-bank'),
+    'https://raw.githubusercontent.com/org/repo/main/dist-bank',
+  );
 
+  const keyB64 = generateRandomMasterKeyB64();
+  const keyBuf = Buffer.from(keyB64, 'base64');
+  const prevMaster = process.env.BANK_MASTER_KEY_B64;
+  const prevVaultPass = process.env.VAULT_PASSPHRASE;
+  const prevHashes = process.env.ACCESS_PASSPHRASE_HASHES;
+  const prevBankUrl = process.env.GITHUB_BANK_URL;
+
+  delete process.env.ACCESS_PASSPHRASE_HASHES;
+  delete process.env.GITHUB_BANK_URL;
+  process.env.VAULT_PASSPHRASE = 'api-secret-passphrase';
+  process.env.BANK_MASTER_KEY_B64 = keyB64;
+
+  const seeded = encryptBankBuffer({
+    plaintextJson: Buffer.from(
+      JSON.stringify({
+        ioe: {
+          mathematics: [
+            {
+              id: 'math_existing_1',
+              chapter_no: '1.0',
+              chapter: 'Algebra',
+              question: 'Solve $x + 1 = 3$',
+              options: ['1', '2', '3', '4'],
+              answer: '2',
+            },
+          ],
+        },
+      }),
+      'utf8',
+    ),
+    masterKey: keyBuf,
+    bankVersion: '2026.12.16',
+    compression: 'gzip',
+  });
+
+  let currentManifest = seeded.manifest;
+  let currentCipher = seeded.ciphertextWithTag;
+  registerLocalDemoBankAdapter({
+    get: () => ({ manifest: currentManifest, ciphertextWithTag: currentCipher }),
+    set: (m, c) => {
+      currentManifest = m;
+      currentCipher = c;
+    },
+  });
+
+  try {
+    // 1. Missing or wrong passphrase rejected
+    const noAuth = await invokeHandler(bankRouterHandler, {
+      method: 'GET',
+      url: '/api/bank/questions',
+      query: { slug: ['questions'] },
+    });
+    assert.equal(noAuth.status, 401);
+
+    const badPass = await invokeHandler(bankRouterHandler, {
+      method: 'GET',
+      url: '/api/bank/questions',
+      headers: { 'x-vault-passphrase': 'wrong-passphrase' },
+      query: { slug: ['questions'] },
+    });
+    assert.equal(badPass.status, 401);
+
+    // 2. Add question via X-Vault-Passphrase using user's exact format
+    const added = await invokeHandler(bankRouterHandler, {
+      method: 'POST',
+      url: '/api/bank/add',
+      headers: { 'x-vault-passphrase': 'api-secret-passphrase' },
+      query: { slug: ['add'] },
+      body: {
+        question: {
+          id: '3cef6a446e41',
+          chapter_no: '1.1',
+          chapter: 'Sets and logic',
+          question:
+            'On the set $A = \\{1, 2, 3\\}$, the relation $R = \\{(1,1), (2,2), (3,3), (1,2), (2,1), (2,3), (3,2)\\}$ is',
+          options: [
+            'an equivalence relation',
+            'reflexive and transitive but not symmetric',
+            'reflexive and symmetric but not transitive',
+            'symmetric and transitive but not reflexive',
+          ],
+        },
+      },
+    });
+    assert.equal(added.status, 200);
+    assert.equal(added.body.verified, true);
+    assert.equal((added.body.stats as { totalQuestions: number }).totalQuestions, 2);
+
+    // 3. Exchange passphrase for 42h Bearer token and query + update single option
+    const tokenRes = await invokeHandler(accessRequestHandler, {
+      method: 'POST',
+      url: '/api/access/request',
+      body: { userId: 'cli-editor', passphrase: 'api-secret-passphrase' },
+    });
+    assert.equal(tokenRes.status, 200);
+    const bearer = `Bearer ${String(tokenRes.body.sessionToken)}`;
+
+    const searchRes = await invokeHandler(bankRouterHandler, {
+      method: 'GET',
+      url: '/api/bank/questions?search=Sets&page=1&pageSize=10',
+      headers: { authorization: bearer },
+      query: { slug: ['questions'] },
+    });
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.body.totalMatched, 1);
+    assert.equal(
+      ((searchRes.body.items as Array<{ id: string }>)[0]).id,
+      '3cef6a446e41',
+    );
+
+    const updateRes = await invokeHandler(bankRouterHandler, {
+      method: 'PATCH',
+      url: '/api/bank/update',
+      headers: { authorization: bearer },
+      query: { slug: ['update'] },
+      body: {
+        id: '3cef6a446e41',
+        optionUpdates: { '2': 'reflexive and symmetric only (not transitive)' },
+        answer: 'reflexive and symmetric only (not transitive)',
+      },
+    });
+    assert.equal(updateRes.status, 200);
+    assert.equal(updateRes.body.verified, true);
+
+    // 4. Delete original question via DELETE /api/bank/delete
+    const delRes = await invokeHandler(bankRouterHandler, {
+      method: 'DELETE',
+      url: '/api/bank/delete',
+      headers: { authorization: bearer },
+      query: { slug: ['delete'] },
+      body: { id: 'math_existing_1' },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal((delRes.body.stats as { totalQuestions: number }).totalQuestions, 1);
+
+    // 5. Verify final .enc + manifest decrypts cleanly in Node and preserves nested schema
+    const verifiedFinal = decryptAndVerifyBankBuffer(currentCipher, currentManifest, keyBuf);
+    assert.equal(verifiedFinal.questions.length, 1);
+    assert.equal(verifiedFinal.questions[0].id, '3cef6a446e41');
+    assert.equal(
+      verifiedFinal.questions[0].options[2],
+      'reflexive and symmetric only (not transitive)',
+    );
+    assert.equal(verifiedFinal.questions[0].answer, 'reflexive and symmetric only (not transitive)');
+  } finally {
+    keyBuf.fill(0);
+    if (prevMaster !== undefined) process.env.BANK_MASTER_KEY_B64 = prevMaster;
+    else delete process.env.BANK_MASTER_KEY_B64;
+    if (prevVaultPass !== undefined) process.env.VAULT_PASSPHRASE = prevVaultPass;
+    else delete process.env.VAULT_PASSPHRASE;
+    if (prevHashes !== undefined) process.env.ACCESS_PASSPHRASE_HASHES = prevHashes;
+    else delete process.env.ACCESS_PASSPHRASE_HASHES;
+    if (prevBankUrl !== undefined) process.env.GITHUB_BANK_URL = prevBankUrl;
+    else delete process.env.GITHUB_BANK_URL;
+  }
+});

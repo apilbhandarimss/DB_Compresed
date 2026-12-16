@@ -9,6 +9,11 @@ import authCallbackHandler from './api/_routes/auth/callback.ts';
 import authLogoutHandler from './api/_routes/auth/logout.ts';
 import authStatusHandler from './api/_routes/auth/status.ts';
 import authUrlHandler from './api/_routes/auth/url.ts';
+import bankAddHandler from './api/_routes/bank/add.ts';
+import bankDeleteHandler from './api/_routes/bank/delete.ts';
+import bankMutateHandler from './api/_routes/bank/mutate.ts';
+import bankQuestionsHandler from './api/_routes/bank/questions.ts';
+import bankUpdateHandler from './api/_routes/bank/update.ts';
 import githubBranchHandler from './api/_routes/github/branch.ts';
 import githubCommitHandler from './api/_routes/github/commit.ts';
 import githubFileHandler from './api/_routes/github/file.ts';
@@ -19,6 +24,7 @@ import pipelineConfigHandler from './api/pipeline/config.ts';
 import sessionRenewHandler from './api/_routes/session/renew.ts';
 import sessionValidateHandler from './api/_routes/session/validate.ts';
 import setupStatusHandler from './api/setup/status.ts';
+import { registerLocalDemoBankAdapter } from './api/_lib/bankApi.ts';
 import { getMasterKeyForBankVersion, setLocalPreviewDemoMasterKey } from './api/_lib/keywrap.ts';
 import type { ApiRequest, ApiResponse } from './api/_lib/http.ts';
 import { SAMPLE_QUESTION_BANK_PAYLOAD } from './src/shared/sample-bank-data.ts';
@@ -55,7 +61,7 @@ async function startServer(): Promise<void> {
     masterKey = crypto.randomBytes(32);
     setLocalPreviewDemoMasterKey(masterKey);
   }
-  const { ciphertextWithTag, manifest } = encryptBankBuffer({
+  const initialDemo = encryptBankBuffer({
     plaintextJson: Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8'),
     masterKey,
     bankVersion: demoVersion,
@@ -63,19 +69,29 @@ async function startServer(): Promise<void> {
   });
   masterKey.fill(0);
 
+  let currentDemoCiphertext = initialDemo.ciphertextWithTag;
+  let currentDemoManifest = initialDemo.manifest;
+  registerLocalDemoBankAdapter({
+    get: () => ({ manifest: currentDemoManifest, ciphertextWithTag: currentDemoCiphertext }),
+    set: (nextManifest, nextCiphertext) => {
+      currentDemoManifest = nextManifest;
+      currentDemoCiphertext = nextCiphertext;
+    },
+  });
+
   // Local preview simulator mimicking GitHub static raw distribution (NOT deployed on Vercel)
   app.get('/demo-bank/manifest.json', (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=60');
-    res.setHeader('ETag', `"${manifest.ciphertextSha256}"`);
-    res.json(manifest);
+    res.setHeader('ETag', `"${currentDemoManifest.ciphertextSha256}"`);
+    res.json(currentDemoManifest);
   });
 
   app.get('/demo-bank/bank.enc', (_req, res) => {
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Length', String(ciphertextWithTag.byteLength));
+    res.setHeader('Content-Length', String(currentDemoCiphertext.byteLength));
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.setHeader('ETag', `"${manifest.ciphertextSha256}"`);
-    res.send(ciphertextWithTag);
+    res.setHeader('ETag', `"${currentDemoManifest.ciphertextSha256}"`);
+    res.send(currentDemoCiphertext);
   });
 
   // Mount the exact Vercel serverless handlers under /api/* and /auth/callback
@@ -89,6 +105,12 @@ async function startServer(): Promise<void> {
   app.all('/api/github/file', adaptHandler(githubFileHandler));
   app.all('/api/github/branch', adaptHandler(githubBranchHandler));
   app.all('/api/github/commit', adaptHandler(githubCommitHandler));
+
+  app.all('/api/bank/questions', adaptHandler(bankQuestionsHandler));
+  app.all('/api/bank/add', adaptHandler(bankAddHandler));
+  app.all('/api/bank/update', adaptHandler(bankUpdateHandler));
+  app.all('/api/bank/delete', adaptHandler(bankDeleteHandler));
+  app.all('/api/bank/mutate', adaptHandler(bankMutateHandler));
 
   app.all('/api/access/request', adaptHandler(accessRequestHandler));
   app.all('/api/key/authorize', adaptHandler(keyAuthorizeHandler));

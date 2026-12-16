@@ -93,6 +93,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       sessionValidate: '/api/session/validate',
       sessionRenew: '/api/session/renew',
       adminRevoke: '/api/admin/revoke',
+      bankQuestions: '/api/bank/questions',
+      bankAdd: '/api/bank/add',
+      bankUpdate: '/api/bank/update',
+      bankDelete: '/api/bank/delete',
+      bankMutate: '/api/bank/mutate',
     },
   });
 }

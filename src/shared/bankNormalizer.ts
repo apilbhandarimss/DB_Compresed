@@ -140,6 +140,7 @@ export function rebuildRawPayload(questions: QuestionRecord[], mode: RawSchemaMo
     return { ...mode.meta, questions };
   }
   if (mode.kind === 'single-subject') {
+    if (questions.length === 0) return { General: [] };
     const grouped: Record<string, QuestionRecord[]> = {};
     for (const q of questions) {
       const subj = String(q.subject || 'General');
@@ -148,6 +149,7 @@ export function rebuildRawPayload(questions: QuestionRecord[], mode: RawSchemaMo
     }
     return grouped;
   }
+  if (questions.length === 0) return { general: { General: [] } };
   const nested: Record<string, Record<string, QuestionRecord[]>> = {};
   for (const q of questions) {
     const ex = String(q.exam || 'general');

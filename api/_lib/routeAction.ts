@@ -1,6 +1,9 @@
 import type { ApiRequest } from './http.ts';
 
-export function resolveRouteAction(req: ApiRequest, group: 'auth' | 'github' | 'session'): string {
+export function resolveRouteAction(
+  req: ApiRequest,
+  group: 'auth' | 'github' | 'session' | 'bank',
+): string {
   const slug = req.query?.['slug'];
   if (Array.isArray(slug) && slug.length > 0) {
     return String(slug[0] || '').trim();
