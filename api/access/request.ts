@@ -11,6 +11,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/http.ts';
+import { isMasterKeyConfigured } from '../_lib/keywrap.ts';
 import { sessionStore } from '../_lib/store.ts';
 import type { AccessRequestBody, AccessRequestResponse } from '../../src/shared/types.ts';
 
@@ -22,7 +23,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   const clientIp = getClientIp(req);
-  const ipLimit = await sessionStore.checkRateLimit(`access:ip:${clientIp}`, 20, 15 * 60 * 1000);
+  const ipLimit = await sessionStore.checkRateLimit(`access:ip:${clientIp}`, 40, 15 * 60 * 1000);
   if (!ipLimit.allowed) {
     res.setHeader('Retry-After', String(Math.ceil((ipLimit.resetAtMs - Date.now()) / 1000)));
     sendError(res, 429, 'RATE_LIMITED', 'Too many access attempts. Try again later.');
@@ -34,6 +35,45 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     body = await parseJsonBody<AccessRequestBody>(req);
   } catch {
     sendError(res, 400, 'INVALID_BODY', 'Request body must be valid JSON.');
+    return;
+  }
+
+  if (body.mode === 'server-auto') {
+    if (!isMasterKeyConfigured() || process.env.DISABLE_AUTO_QUESTION_BANK === '1') {
+      sendError(
+        res,
+        503,
+        'AUTO_UNLOCK_UNAVAILABLE',
+        'Automatic Question Bank unlock requires BANK_MASTER_KEY_B64 or BANK_KEYRING_JSON configured on the server.',
+      );
+      return;
+    }
+
+    const rawAutoUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    const autoUserId = rawAutoUserId || 'question-bank';
+    if (autoUserId.length < 2 || autoUserId.length > 128 || !/^[a-zA-Z0-9._@+-]+$/.test(autoUserId)) {
+      sendError(
+        res,
+        400,
+        'INVALID_USER_ID',
+        'User ID must be 2–128 characters (letters, numbers, ., _, @, +, -).',
+      );
+      return;
+    }
+
+    const nowMs = Date.now();
+    const { token, payload, info } = issueNewSession(autoUserId, 'server-hosted-bank', nowMs);
+    const revoked = await sessionStore.isSessionRevoked(payload.sessionId, autoUserId, payload.issuedAt);
+    if (revoked) {
+      sendError(res, 403, 'USER_REVOKED', 'Access for this user has been revoked by an administrator.');
+      return;
+    }
+
+    const response: AccessRequestResponse = {
+      sessionToken: token,
+      session: info,
+    };
+    res.status(200).json(response);
     return;
   }
 

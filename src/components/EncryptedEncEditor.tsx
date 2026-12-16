@@ -10,17 +10,31 @@ import {
   FolderGit2,
   GitCommitHorizontal,
   KeyRound,
+  LayoutGrid,
   Lock,
   Plus,
   Search,
   ShieldCheck,
+  Table2,
   Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
+import {
+  addColumnToRawPayload,
+  appendRowToRawPayload,
+  deleteRowFromRawPayload,
+  extractNormalizedQuestionsFromPayload,
+  inspectAutoDataset,
+  updateRowInRawPayload,
+  type AutoDatasetAnalysis,
+} from '../lib/autoDatasetDetector.ts';
+import { AutoDataTableView } from './AutoDataTableView.tsx';
 import { MathText } from './MathText.tsx';
-import { QuestionEditorModal } from './QuestionEditorModal.tsx';
+import { QuestionEditorModal, type QuestionEditorFacets } from './QuestionEditorModal.tsx';
+import { QuestionTableView } from './QuestionTableView.tsx';
 import { normalizeSourceBaseUrl } from '../lib/bankManager.ts';
+import type { QuestionSortField } from '../workers/bankDecryptWorker.ts';
 import { githubClient, type RepoChangeInput, type RepoTreeItem } from '../lib/githubClient.ts';
 import {
   base64ToUint8Array,
@@ -33,7 +47,6 @@ import {
 } from '../lib/legacyBankExtractor.ts';
 import {
   detectRawSchemaMode,
-  normalizeBankPayload,
   rebuildRawPayload,
   type RawSchemaMode,
 } from '../shared/bankNormalizer.ts';
@@ -127,7 +140,8 @@ export function EncryptedEncEditor({
 
   // Decrypted structured state (never stringifies 40 MB JSON into DOM/textarea!)
   const [decryptedManifest, setDecryptedManifest] = useState<BankManifest | null>(null);
-  const [editMode, setEditMode] = useState<'questions' | 'raw'>('questions');
+  const [editMode, setEditMode] = useState<'auto-table' | 'questions' | 'raw'>('auto-table');
+  const [rawPayload, setRawPayload] = useState<unknown>(null);
   const [schemaMode, setSchemaMode] = useState<RawSchemaMode>({ kind: 'array' });
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
   const [dirtyStats, setDirtyStats] = useState({ added: 0, edited: 0, deleted: 0 });
@@ -136,10 +150,13 @@ export function EncryptedEncEditor({
   const [searchQuery, setSearchQuery] = useState('');
   const [examFilter, setExamFilter] = useState('all');
   const [subjectFilter, setSubjectFilter] = useState('all');
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [sortBy, setSortBy] = useState<QuestionSortField>('default');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [editingModalQuestion, setEditingModalQuestion] = useState<QuestionRecord | null | 'new'>(null);
 
-  // Small non-question fallback raw text editor (< 512 KB only)
+  // Small non-JSON fallback raw text editor (< 512 KB only)
   const [originalRawText, setOriginalRawText] = useState('');
   const [editedRawText, setEditedRawText] = useState('');
 
@@ -171,6 +188,7 @@ export function EncryptedEncEditor({
         : manifestCandidates.find((p) => p.endsWith('manifest.json')) || defaultManifestPath,
     );
     setDecryptedManifest(null);
+    setRawPayload(null);
     setQuestions([]);
     setOriginalRawText('');
     setEditedRawText('');
@@ -351,36 +369,41 @@ export function EncryptedEncEditor({
       setPage(1);
       invalidateVerification();
 
-      let isQuestionCollection = decrypted.questions.length > 0;
-      if (!isQuestionCollection) {
-        try {
-          normalizeBankPayload(decrypted.rawPayload);
-          isQuestionCollection = true;
-        } catch {
-          isQuestionCollection = false;
-        }
-      }
-
-      if (isQuestionCollection) {
-        const detectedMode = detectRawSchemaMode(decrypted.rawPayload);
-        setEditMode('questions');
-        setSchemaMode(detectedMode);
-        setQuestions(decrypted.questions);
+      if (decrypted.rawPayload !== null && typeof decrypted.rawPayload === 'object') {
+        const analysis = inspectAutoDataset(decrypted.rawPayload);
+        setRawPayload(decrypted.rawPayload);
+        setEditMode('auto-table');
         setOriginalRawText('');
         setEditedRawText('');
+
+        if (analysis.questionDetection.detected) {
+          try {
+            const normalizedQs =
+              decrypted.questions.length > 0
+                ? decrypted.questions
+                : extractNormalizedQuestionsFromPayload(decrypted.rawPayload);
+            setSchemaMode(analysis.questionDetection.schemaMode);
+            setQuestions(normalizedQs);
+          } catch {
+            setQuestions([]);
+          }
+        } else {
+          setQuestions([]);
+        }
+
         setStatusMsg(
-          `Decrypted ${decrypted.questions.length.toLocaleString()} questions (${formatBytes(manifest.plaintextBytes)} JSON, v${manifest.bankVersion}). Search, add, edit options, or delete questions below without loading the full JSON text.`,
+          `Decrypted ${encPath} (${formatBytes(manifest.plaintextBytes)}, v${manifest.bankVersion}). Auto-detected ${analysis.fields.length} field(s) across ${analysis.totalRows.toLocaleString()} record(s)${
+            analysis.questionDetection.detected ? ' — Question format recognized ("Load Questions View" available).' : '.'
+          }`,
         );
       } else {
         if (manifest.plaintextBytes > RAW_TEXT_LIMIT_BYTES) {
           throw new Error(
-            `Decrypted payload (${formatBytes(manifest.plaintextBytes)}) is not a question collection and is too large for a raw text box.`,
+            `Decrypted payload (${formatBytes(manifest.plaintextBytes)}) is non-JSON text exceeding the 512 KB raw text limit.`,
           );
         }
-        const formatted =
-          typeof decrypted.rawPayload === 'object' && decrypted.rawPayload !== null
-            ? `${JSON.stringify(decrypted.rawPayload, null, 2)}\n`
-            : decrypted.plaintextJsonText;
+        const formatted = decrypted.plaintextJsonText;
+        setRawPayload(null);
         setEditMode('raw');
         setQuestions([]);
         setOriginalRawText(formatted);
@@ -396,19 +419,106 @@ export function EncryptedEncEditor({
     }
   }
 
+  const autoAnalysis = useMemo<AutoDatasetAnalysis | null>(() => {
+    if (rawPayload === null || typeof rawPayload !== 'object') return null;
+    return inspectAutoDataset(rawPayload);
+  }, [rawPayload]);
+
+  function handleAutoTableUpdateCell(rowIndex: number, col: string, nextValue: unknown) {
+    if (!autoAnalysis) return;
+    const curRow = autoAnalysis.rows[rowIndex];
+    if (!curRow) return;
+    const nextPayload = updateRowInRawPayload(rawPayload, autoAnalysis, rowIndex, {
+      ...curRow,
+      [col]: nextValue,
+    });
+    setRawPayload(nextPayload);
+    if (autoAnalysis.questionDetection.detected) {
+      try {
+        setQuestions(extractNormalizedQuestionsFromPayload(nextPayload));
+      } catch {
+        // Ignore if transient partial edit
+      }
+    }
+    setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
+    invalidateVerification();
+  }
+
+  function handleAutoTableAddRow() {
+    if (!autoAnalysis) return;
+    const blank: Record<string, unknown> = {};
+    for (const col of autoAnalysis.columns) {
+      blank[col] = col === 'id' ? `row_${autoAnalysis.totalRows + 1}` : '';
+    }
+    if (Object.keys(blank).length === 0) {
+      blank.id = 1;
+      blank.value = '';
+    }
+    const nextPayload = appendRowToRawPayload(rawPayload, autoAnalysis, blank);
+    setRawPayload(nextPayload);
+    if (autoAnalysis.questionDetection.detected) {
+      try {
+        setQuestions(extractNormalizedQuestionsFromPayload(nextPayload));
+      } catch {
+        // Ignore
+      }
+    }
+    setDirtyStats((s) => ({ ...s, added: s.added + 1 }));
+    invalidateVerification();
+  }
+
+  function handleAutoTableAddColumn(columnName: string) {
+    if (!autoAnalysis) return;
+    const nextPayload = addColumnToRawPayload(rawPayload, autoAnalysis, columnName);
+    setRawPayload(nextPayload);
+    setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
+    invalidateVerification();
+  }
+
+  function handleAutoTableDeleteRow(rowIndex: number) {
+    if (!autoAnalysis) return;
+    const nextPayload = deleteRowFromRawPayload(rawPayload, autoAnalysis, rowIndex);
+    setRawPayload(nextPayload);
+    if (autoAnalysis.questionDetection.detected) {
+      try {
+        setQuestions(extractNormalizedQuestionsFromPayload(nextPayload));
+      } catch {
+        // Ignore
+      }
+    }
+    setDirtyStats((s) => ({ ...s, deleted: s.deleted + 1 }));
+    invalidateVerification();
+  }
+
+  function handleLoadQuestionsView() {
+    if (rawPayload) {
+      try {
+        const qs = extractNormalizedQuestionsFromPayload(rawPayload);
+        setQuestions(qs);
+        setSchemaMode(detectRawSchemaMode(rawPayload));
+      } catch {
+        // Keep existing questions
+      }
+    }
+    setEditMode('questions');
+    setViewMode('table');
+    setPage(1);
+  }
+
   async function handleSaveQuestion(nextQ: QuestionRecord) {
     const targetId = String(nextQ.id);
     const existingIdx = questions.findIndex((q) => String(q.id) === targetId);
+    const nextQuestions =
+      existingIdx >= 0
+        ? [...questions.slice(0, existingIdx), nextQ, ...questions.slice(existingIdx + 1)]
+        : [nextQ, ...questions];
+    setQuestions(nextQuestions);
+    setRawPayload(rebuildRawPayload(nextQuestions, schemaMode));
+
     if (existingIdx >= 0) {
-      setQuestions((prev) => [
-        ...prev.slice(0, existingIdx),
-        nextQ,
-        ...prev.slice(existingIdx + 1),
-      ]);
       setDirtyStats((s) => ({ ...s, edited: s.edited + 1 }));
       setStatusMsg(`Updated question "${targetId}" in memory. Click "Re-Encrypt & Test Decrypt" when ready.`);
     } else {
-      setQuestions((prev) => [nextQ, ...prev]);
       setDirtyStats((s) => ({ ...s, added: s.added + 1 }));
       setPage(1);
       setStatusMsg(`Added new question "${targetId}" in memory. Click "Re-Encrypt & Test Decrypt" when ready.`);
@@ -418,7 +528,9 @@ export function EncryptedEncEditor({
 
   function handleDeleteQuestion(q: QuestionRecord) {
     const targetId = String(q.id);
-    setQuestions((prev) => prev.filter((item) => String(item.id) !== targetId));
+    const nextQuestions = questions.filter((item) => String(item.id) !== targetId);
+    setQuestions(nextQuestions);
+    setRawPayload(rebuildRawPayload(nextQuestions, schemaMode));
     setDirtyStats((s) => ({ ...s, deleted: s.deleted + 1 }));
     invalidateVerification();
     setStatusMsg(`Deleted question "${targetId}" from memory. Re-encrypt & test decrypt before pushing.`);
@@ -428,6 +540,9 @@ export function EncryptedEncEditor({
     if (editMode === 'questions') {
       const rebuilt = rebuildRawPayload(questions, schemaMode);
       return JSON.stringify(rebuilt);
+    }
+    if (editMode === 'auto-table' && rawPayload !== null) {
+      return JSON.stringify(rawPayload);
     }
     return editedRawText;
   }
@@ -442,13 +557,14 @@ export function EncryptedEncEditor({
     }
 
     const plaintextJsonText = buildPlaintextForEncrypt();
+    const isGeneric = editMode !== 'questions';
     const bundle = await encryptBankClientSide({
       plaintextJsonText,
       masterKeyB64: keyToUse,
       bankVersion: nextVersion.trim() || new Date().toISOString().slice(0, 10),
       compression,
       encryptedFileName: getFileName(encPath) || 'bank.enc',
-      allowAnyPayload: editMode !== 'questions',
+      allowAnyPayload: isGeneric,
     });
 
     // Mandatory immediate decrypt verification before pushing or downloading
@@ -456,7 +572,7 @@ export function EncryptedEncEditor({
       bundle,
       masterKeyB64: keyToUse,
       expectedPlaintextText: plaintextJsonText,
-      allowAnyPayload: editMode !== 'questions',
+      allowAnyPayload: isGeneric,
     });
 
     setReencryptedBundle(bundle);
@@ -579,9 +695,56 @@ export function EncryptedEncEditor({
     return Array.from(s).sort();
   }, [questions, examFilter]);
 
+  const editorFacets = useMemo<QuestionEditorFacets>(() => {
+    const exams = new Set<string>();
+    const subjects = new Set<string>();
+    const allChapters = new Set<string>();
+    const chapterNos = new Set<string>();
+    const chaptersBySubject: Record<string, Set<string>> = {};
+    const pairMap = new Map<string, { chapterNo: string; chapter: string; subject: string }>();
+    const difficulties = new Set<string>();
+    const languages = new Set<string>();
+
+    for (const q of questions) {
+      if (q.exam) exams.add(q.exam);
+      const subj = String(q.subject || 'General');
+      const chap = String(q.chapter || 'General');
+      const chapNo = q.chapter_no !== undefined ? String(q.chapter_no).trim() : '';
+      subjects.add(subj);
+      allChapters.add(chap);
+      if (chapNo) chapterNos.add(chapNo);
+      if (!chaptersBySubject[subj]) chaptersBySubject[subj] = new Set();
+      chaptersBySubject[subj].add(chap);
+      const pairKey = `${subj}::${chapNo}::${chap}`;
+      if (!pairMap.has(pairKey)) {
+        pairMap.set(pairKey, { chapterNo: chapNo, chapter: chap, subject: subj });
+      }
+      if (q.difficulty && q.difficulty !== 'unspecified') difficulties.add(String(q.difficulty));
+      if (q.language) languages.add(String(q.language));
+    }
+
+    const chaptersBySubjectArr: Record<string, string[]> = {};
+    for (const [k, s] of Object.entries(chaptersBySubject)) {
+      chaptersBySubjectArr[k] = Array.from(s).sort();
+    }
+
+    return {
+      exams: Array.from(exams).sort(),
+      subjects: Array.from(subjects).sort(),
+      chaptersBySubject: chaptersBySubjectArr,
+      allChapters: Array.from(allChapters).sort(),
+      chapterNos: Array.from(chapterNos).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+      ),
+      chapterPairs: Array.from(pairMap.values()),
+      difficulties: Array.from(difficulties).sort(),
+      languages: Array.from(languages).sort(),
+    };
+  }, [questions]);
+
   const filteredQuestions = useMemo(() => {
     const qLower = searchQuery.trim().toLowerCase();
-    return questions.filter((item) => {
+    const list = questions.filter((item) => {
       if (examFilter !== 'all' && item.exam !== examFilter) return false;
       if (subjectFilter !== 'all' && item.subject !== subjectFilter) return false;
       if (!qLower) return true;
@@ -598,48 +761,51 @@ export function EncryptedEncEditor({
       }
       return false;
     });
-  }, [questions, examFilter, subjectFilter, searchQuery]);
+    if (sortBy !== 'default') {
+      const dir = sortDir === 'desc' ? -1 : 1;
+      list.sort((a, b) =>
+        String(a[sortBy] ?? '').localeCompare(String(b[sortBy] ?? ''), undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        }) * dir,
+      );
+    }
+    return list;
+  }, [questions, examFilter, subjectFilter, searchQuery, sortBy, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filteredQuestions.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageItems = filteredQuestions.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const hasChanges =
-    editMode === 'questions'
+    editMode === 'questions' || editMode === 'auto-table'
       ? dirtyStats.added > 0 || dirtyStats.edited > 0 || dirtyStats.deleted > 0
       : editedRawText !== originalRawText;
 
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Lock className="h-5 w-5 shrink-0 text-sky-600" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-mono text-sm font-semibold text-slate-900">
-                  {encPath}
-                </h2>
-                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700">
-                  AES-256-GCM .ENC
-                </span>
-                {hasChanges && (
-                  <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                    +{dirtyStats.added} / ~{dirtyStats.edited} / -{dirtyStats.deleted}
-                  </span>
-                )}
-                {roundTripVerify && (
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                    DECRYPT VERIFIED
-                  </span>
-                )}
-              </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Decrypt in memory → search, add, edit options, or delete questions (never freezes on big files) → re-encrypt &amp; verify decrypt before pushing.
-              </p>
-            </div>
+      <div className="db-panel overflow-hidden">
+        <div className="db-titlebar-muted flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <h2 className="truncate font-mono text-xs font-bold">
+              {encPath}
+            </h2>
+            <span className="border border-white/40 bg-black/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
+              AES-256-GCM .ENC
+            </span>
+            {hasChanges && (
+              <span className="bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#78350F]">
+                +{dirtyStats.added} / ~{dirtyStats.edited} / -{dirtyStats.deleted}
+              </span>
+            )}
+            {roundTripVerify && (
+              <span className="inline-flex items-center gap-1 bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-bold text-[#14532D]">
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                DECRYPT VERIFIED
+              </span>
+            )}
           </div>
 
           {decryptedManifest && (
@@ -647,47 +813,56 @@ export function EncryptedEncEditor({
               type="button"
               onClick={() => {
                 setDecryptedManifest(null);
+                setRawPayload(null);
                 setQuestions([]);
                 setOriginalRawText('');
                 setEditedRawText('');
                 invalidateVerification();
                 setStatusMsg('Cleared decrypted data from memory.');
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="db-btn inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold"
             >
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              <Lock className="h-3 w-3" aria-hidden="true" />
               Lock File
             </button>
           )}
         </div>
 
-        {statusMsg && (
-          <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
-            {statusMsg}
-          </div>
-        )}
-        {errorMsg && (
-          <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
-            {errorMsg}
-          </div>
-        )}
+        <div className="p-3">
+          <p className="text-xs text-[#222222]">
+            Decrypt in memory → search, add, edit options, or delete questions (never freezes on big files) → re-encrypt &amp; verify decrypt before pushing.
+          </p>
+
+          {statusMsg && (
+            <div className="mt-2.5 border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
+              {statusMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div role="alert" className="mt-2.5 border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
+              {errorMsg}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Step 1: Decrypt .enc */}
       {!decryptedManifest ? (
-        <form onSubmit={handleDecryptFile} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold text-slate-900 text-sm">
-              <Unlock className="h-4 w-4 text-sky-600" aria-hidden="true" />
+        <form onSubmit={handleDecryptFile} className="db-panel overflow-hidden text-xs">
+          <div className="db-titlebar-muted flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+            <div className="flex items-center gap-2 font-bold text-xs">
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
               Step 1: Decrypt <code className="font-mono">{getFileName(encPath)}</code>
             </div>
+          </div>
 
-            <div className="flex rounded-lg bg-slate-100 p-0.5 text-[11px]">
+          <div className="space-y-3 p-3.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={() => setLoadSource('repo')}
-                className={`rounded-md px-2.5 py-1 font-medium ${
-                  loadSource === 'repo' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                className={`px-2.5 py-1 text-xs font-semibold ${
+                  loadSource === 'repo' ? 'db-btn-primary' : 'db-btn'
                 }`}
               >
                 From Repo
@@ -695,8 +870,8 @@ export function EncryptedEncEditor({
               <button
                 type="button"
                 onClick={() => setLoadSource('url')}
-                className={`rounded-md px-2.5 py-1 font-medium ${
-                  loadSource === 'url' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                className={`px-2.5 py-1 text-xs font-semibold ${
+                  loadSource === 'url' ? 'db-btn-primary' : 'db-btn'
                 }`}
               >
                 Raw GitHub / CDN URL
@@ -704,351 +879,438 @@ export function EncryptedEncEditor({
               <button
                 type="button"
                 onClick={() => setLoadSource('local')}
-                className={`rounded-md px-2.5 py-1 font-medium ${
-                  loadSource === 'local' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                className={`px-2.5 py-1 text-xs font-semibold ${
+                  loadSource === 'local' ? 'db-btn-primary' : 'db-btn'
                 }`}
               >
                 Local .enc File (40 MB+)
               </button>
             </div>
-          </div>
 
-          {loadSource === 'repo' && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            {loadSource === 'repo' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="enc-manifest-path" className="block font-bold text-black">
+                    Paired Manifest Path
+                  </label>
+                  <input
+                    id="enc-manifest-path"
+                    type="text"
+                    required
+                    value={manifestPath}
+                    onChange={(e) => setManifestPath(e.target.value)}
+                    list="manifest-path-options"
+                    className="db-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
+                  />
+                  <datalist id="manifest-path-options">
+                    {manifestCandidates.map((p) => (
+                      <option key={p} value={p} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="flex items-end text-[11px] text-[#333333]">
+                  Public repos stream directly from <code className="mx-1 font-mono">raw.githubusercontent.com</code> (no size limit).
+                </div>
+              </div>
+            )}
+
+            {loadSource === 'url' && (
               <div>
-                <label htmlFor="enc-manifest-path" className="block font-medium text-slate-700">
-                  Paired Manifest Path
+                <label htmlFor="enc-ext-url" className="block font-bold text-black">
+                  Raw GitHub / jsDelivr Folder URL
                 </label>
                 <input
-                  id="enc-manifest-path"
-                  type="text"
+                  id="enc-ext-url"
+                  type="url"
                   required
-                  value={manifestPath}
-                  onChange={(e) => setManifestPath(e.target.value)}
-                  list="manifest-path-options"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                  value={externalUrl}
+                  onChange={(e) => setExternalUrl(e.target.value)}
+                  placeholder="https://raw.githubusercontent.com/owner/repo/main/dist-bank"
+                  className="db-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
                 />
-                <datalist id="manifest-path-options">
-                  {manifestCandidates.map((p) => (
-                    <option key={p} value={p} />
-                  ))}
-                </datalist>
               </div>
-              <div className="flex items-end text-[11px] text-slate-500">
-                Public repos stream directly from <code className="mx-1 font-mono">raw.githubusercontent.com</code> (no size limit).
-              </div>
-            </div>
-          )}
+            )}
 
-          {loadSource === 'url' && (
+            {loadSource === 'local' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <input
+                    ref={localEncInputRef}
+                    type="file"
+                    accept=".enc"
+                    className="hidden"
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      f.arrayBuffer().then((buf) => {
+                        setLocalEncBytes(new Uint8Array(buf));
+                        setLocalEncName(`${f.name} (${formatBytes(buf.byteLength)})`);
+                      });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => localEncInputRef.current?.click()}
+                    className="db-btn flex w-full items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                    {localEncName || 'Choose local .enc file'}
+                  </button>
+                </div>
+                <div>
+                  <input
+                    ref={localManifestInputRef}
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      f.text().then((txt) => setLocalManifestText(txt));
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => localManifestInputRef.current?.click()}
+                    className="db-btn flex w-full items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                    {localManifestText ? 'manifest.json loaded ✓' : 'Choose local manifest.json'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div>
-              <label htmlFor="enc-ext-url" className="block font-medium text-slate-700">
-                Raw GitHub / jsDelivr Folder URL
+              <label htmlFor="enc-master-key" className="block font-bold text-black">
+                BANK_MASTER_KEY_B64 (256-bit Base64)
               </label>
-              <input
-                id="enc-ext-url"
-                type="url"
-                required
-                value={externalUrl}
-                onChange={(e) => setExternalUrl(e.target.value)}
-                placeholder="https://raw.githubusercontent.com/owner/repo/main/dist-bank"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
-              />
-            </div>
-          )}
-
-          {loadSource === 'local' && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
+              <div className="relative mt-1">
                 <input
-                  ref={localEncInputRef}
-                  type="file"
-                  accept=".enc"
-                  className="hidden"
-                  onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    f.arrayBuffer().then((buf) => {
-                      setLocalEncBytes(new Uint8Array(buf));
-                      setLocalEncName(`${f.name} (${formatBytes(buf.byteLength)})`);
-                    });
-                  }}
+                  id="enc-master-key"
+                  type={showKey ? 'text' : 'password'}
+                  value={masterKeyB64}
+                  onChange={(e) => setMasterKeyB64(e.target.value)}
+                  placeholder="Enter 32-byte base64 key"
+                  className="db-input w-full py-1.5 pl-2.5 pr-8 font-mono text-xs"
                 />
                 <button
                   type="button"
-                  onClick={() => localEncInputRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  onClick={() => setShowKey((v) => !v)}
+                  aria-label={showKey ? 'Hide key' : 'Show key'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#404040]"
                 >
-                  <Upload className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                  {localEncName || 'Choose local .enc file'}
-                </button>
-              </div>
-              <div>
-                <input
-                  ref={localManifestInputRef}
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    f.text().then((txt) => setLocalManifestText(txt));
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => localManifestInputRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <Upload className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                  {localManifestText ? 'manifest.json loaded ✓' : 'Choose local manifest.json'}
+                  {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               </div>
             </div>
-          )}
 
-          <div>
-            <label htmlFor="enc-master-key" className="block font-medium text-slate-700">
-              BANK_MASTER_KEY_B64 (256-bit Base64)
-            </label>
-            <div className="relative mt-1">
-              <input
-                id="enc-master-key"
-                type={showKey ? 'text' : 'password'}
-                value={masterKeyB64}
-                onChange={(e) => setMasterKeyB64(e.target.value)}
-                placeholder="Enter 32-byte base64 key"
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-9 font-mono text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label={showKey ? 'Hide key' : 'Show key'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500"
-              >
-                {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
+            <details className="db-group p-2.5">
+              <summary className="cursor-pointer font-bold text-black">
+                Optional: Paste old <code className="font-mono">.env</code> or{' '}
+                <code className="font-mono">BANK_KEYRING_JSON</code>
+              </summary>
+              <div className="mt-2.5 space-y-2">
+                <textarea
+                  rows={2}
+                  value={envSnippet}
+                  onChange={(e) => handleApplyEnvSnippet(e.target.value)}
+                  placeholder={'GITHUB_BANK_URL=...\nBANK_MASTER_KEY_B64=...\nBANK_KEYRING_JSON={"2026.12.15":"..."}'}
+                  className="db-input w-full px-2 py-1.5 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={keyringJson}
+                  onChange={(e) => setKeyringJson(e.target.value)}
+                  placeholder='{"2026.12.15": "base64-key"}'
+                  className="db-input w-full px-2 py-1.5 font-mono text-xs"
+                />
+              </div>
+            </details>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              {busy ? 'Decrypting...' : `Decrypt ${getFileName(encPath)}`}
+            </button>
           </div>
-
-          <details className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <summary className="cursor-pointer font-medium text-slate-700">
-              Optional: Paste old <code className="font-mono">.env</code> or{' '}
-              <code className="font-mono">BANK_KEYRING_JSON</code>
-            </summary>
-            <div className="mt-3 space-y-2.5">
-              <textarea
-                rows={2}
-                value={envSnippet}
-                onChange={(e) => handleApplyEnvSnippet(e.target.value)}
-                placeholder={'GITHUB_BANK_URL=...\nBANK_MASTER_KEY_B64=...\nBANK_KEYRING_JSON={"2026.12.15":"..."}'}
-                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-              <input
-                type="text"
-                value={keyringJson}
-                onChange={(e) => setKeyringJson(e.target.value)}
-                placeholder='{"2026.12.15": "base64-key"}'
-                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-            </div>
-          </details>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-          >
-            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-            {busy ? 'Decrypting...' : `Decrypt ${getFileName(encPath)}`}
-          </button>
         </form>
       ) : (
         <>
-          {/* Step 2: Question Search / Add / Edit Options / Delete */}
-          {editMode === 'questions' ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Step 2: Search, Add, Edit Options, or Delete Questions
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Showing {filteredQuestions.length.toLocaleString()} of {questions.length.toLocaleString()} questions ({schemaMode.kind} schema)
-                  </p>
-                </div>
-
+          {/* Step 2: Mode Switcher (Auto-Detected Table vs Loaded Questions vs Raw) */}
+          {autoAnalysis && (
+            <div className="db-panel flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setEditingModalQuestion('new')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700"
+                  onClick={() => setEditMode('auto-table')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 font-bold ${
+                    editMode === 'auto-table' ? 'db-btn-primary' : 'db-btn'
+                  }`}
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add Question
+                  <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Auto-Detected Data Table
                 </button>
+                {autoAnalysis.questionDetection.detected && (
+                  <button
+                    type="button"
+                    onClick={handleLoadQuestionsView}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 font-bold ${
+                      editMode === 'questions' ? 'db-btn-primary' : 'db-btn'
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                    Loaded Questions View ({questions.length.toLocaleString()})
+                  </button>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-[#333333]">
+                {autoAnalysis.fields.length} auto-detected field(s) · {autoAnalysis.totalRows.toLocaleString()} row(s)
+              </span>
+            </div>
+          )}
+
+          {editMode === 'auto-table' && autoAnalysis ? (
+            <AutoDataTableView
+              analysis={autoAnalysis}
+              onUpdateCell={handleAutoTableUpdateCell}
+              onAddRow={handleAutoTableAddRow}
+              onAddColumn={handleAutoTableAddColumn}
+              onDeleteRow={handleAutoTableDeleteRow}
+              onLoadQuestions={autoAnalysis.questionDetection.detected ? handleLoadQuestionsView : undefined}
+            />
+          ) : editMode === 'questions' ? (
+            <div className="db-panel overflow-hidden">
+              <div className="db-titlebar-muted flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                <div>
+                  <h3 className="text-xs font-bold">
+                    Step 2: Loaded Questions — Search, Add, Edit Options, or Delete
+                  </h3>
+                </div>
+                <span className="font-mono text-[11px] tabular-nums">
+                  Showing {filteredQuestions.length.toLocaleString()} of {questions.length.toLocaleString()} ({schemaMode.kind})
+                </span>
               </div>
 
-              <div className="grid gap-2.5 sm:grid-cols-4">
-                <div className="relative sm:col-span-2">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="Search by ID, question text, chapter, or option..."
-                    className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs focus:border-sky-600 focus:outline-none"
-                  />
+              <div className="space-y-3 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('cards')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold ${
+                        viewMode === 'cards' ? 'db-btn-primary' : 'db-btn'
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                      Cards
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('table')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold ${
+                        viewMode === 'table' ? 'db-btn-primary' : 'db-btn'
+                      }`}
+                    >
+                      <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Table
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setEditingModalQuestion('new')}
+                    className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add Question
+                  </button>
                 </div>
 
-                {availableExams.length > 0 && (
+                <div className="grid gap-2 sm:grid-cols-4">
+                  <div className="relative sm:col-span-2">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#404040]" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setPage(1);
+                      }}
+                      placeholder="Search by ID, question text, chapter, or option..."
+                      className="db-input w-full py-1.5 pl-8 pr-2.5 text-xs"
+                    />
+                  </div>
+
+                  {availableExams.length > 0 && (
+                    <select
+                      value={examFilter}
+                      onChange={(e) => {
+                        setExamFilter(e.target.value);
+                        setSubjectFilter('all');
+                        setPage(1);
+                      }}
+                      className="db-input px-2 py-1.5 text-xs"
+                    >
+                      <option value="all">All Exams</option>
+                      {availableExams.map((ex) => (
+                        <option key={ex} value={ex}>
+                          {ex}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   <select
-                    value={examFilter}
+                    value={subjectFilter}
                     onChange={(e) => {
-                      setExamFilter(e.target.value);
-                      setSubjectFilter('all');
+                      setSubjectFilter(e.target.value);
                       setPage(1);
                     }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                    className="db-input px-2 py-1.5 text-xs"
                   >
-                    <option value="all">All Exams</option>
-                    {availableExams.map((ex) => (
-                      <option key={ex} value={ex}>
-                        {ex}
+                    <option value="all">All Subjects</option>
+                    {availableSubjects.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {pageItems.length === 0 ? (
+                  <div className="db-sunken p-6 text-center text-xs text-[#404040]">
+                    No matching questions found. Try clearing filters or click "+ Add Question".
+                  </div>
+                ) : viewMode === 'table' ? (
+                  <QuestionTableView
+                    items={pageItems}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={(field) => {
+                      if (sortBy === field) {
+                        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      } else {
+                        setSortBy(field);
+                        setSortDir('asc');
+                      }
+                      setPage(1);
+                    }}
+                    onEdit={(q) => setEditingModalQuestion(q)}
+                    onDelete={(q) => handleDeleteQuestion(q)}
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {pageItems.map((q) => {
+                      const opts = Array.isArray(q.options) ? q.options : [];
+                      const ansStr = Array.isArray(q.answer) ? q.answer.join(', ') : String(q.answer ?? '');
+                      return (
+                        <div
+                          key={String(q.id)}
+                          className="db-panel overflow-hidden text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#808080] bg-[#C6C2B8] px-3 py-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[#222222]">
+                              <span className="border border-[#808080] bg-white px-1.5 py-0.5 font-bold text-black">
+                                {String(q.id)}
+                              </span>
+                              {q.exam && <span className="font-bold uppercase text-[#000080]">{q.exam}</span>}
+                              <span className="font-semibold">{q.subject}</span>
+                              {q.chapter_no && <span>· {q.chapter_no}</span>}
+                              {q.chapter && <span>· {q.chapter}</span>}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setEditingModalQuestion(q)}
+                                className="db-btn inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                Edit Qn / Options
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteQuestion(q)}
+                                className="db-btn inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#800000]"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="p-3 space-y-2">
+                            <div className="db-sunken p-2.5 text-sm font-medium text-black">
+                              <MathText text={q.question || '(Empty question prompt)'} />
+                            </div>
+
+                            {opts.length > 0 && (
+                              <div className="grid gap-1.5 sm:grid-cols-2">
+                                {opts.map((opt, idx) => {
+                                  const txt = optionText(opt);
+                                  const isCorrect = ansStr !== '' && txt.trim() === ansStr.trim();
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`border px-2.5 py-1.5 text-xs ${
+                                        isCorrect
+                                          ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D] font-bold'
+                                          : 'border-[#808080] bg-white text-black'
+                                      }`}
+                                    >
+                                      <span className="mr-1.5 font-mono text-[11px] font-bold">
+                                        {String.fromCharCode(65 + idx)}.
+                                      </span>
+                                      <MathText text={txt} />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
 
-                <select
-                  value={subjectFilter}
-                  onChange={(e) => {
-                    setSubjectFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-                >
-                  <option value="all">All Subjects</option>
-                  {availableSubjects.map((sub) => (
-                    <option key={sub} value={sub}>
-                      {sub}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {pageItems.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                  No matching questions found. Try clearing filters or click "+ Add Question".
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {pageItems.map((q) => {
-                    const opts = Array.isArray(q.options) ? q.options : [];
-                    const ansStr = Array.isArray(q.answer) ? q.answer.join(', ') : String(q.answer ?? '');
-                    return (
-                      <div
-                        key={String(q.id)}
-                        className="rounded-lg border border-slate-200 bg-slate-50/50 p-4 text-xs"
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between border-t border-[#808080] pt-2.5 text-xs font-medium text-black">
+                    <span className="font-mono">
+                      Page {safePage} of {totalPages.toLocaleString()}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="db-btn inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold"
                       >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500">
-                            <span className="rounded bg-white px-1.5 py-0.5 border border-slate-200 text-slate-800">
-                              {String(q.id)}
-                            </span>
-                            {q.exam && <span className="uppercase text-sky-700">{q.exam}</span>}
-                            <span>{q.subject}</span>
-                            {q.chapter_no && <span>· {q.chapter_no}</span>}
-                            {q.chapter && <span>· {q.chapter}</span>}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setEditingModalQuestion(q)}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Edit3 className="h-3 w-3" aria-hidden="true" />
-                              Edit Qn / Options
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteQuestion(q)}
-                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="mt-2 text-sm font-medium text-slate-900">
-                          <MathText text={q.question || '(Empty question prompt)'} />
-                        </div>
-
-                        {opts.length > 0 && (
-                          <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
-                            {opts.map((opt, idx) => {
-                              const txt = optionText(opt);
-                              const isCorrect = ansStr !== '' && txt.trim() === ansStr.trim();
-                              return (
-                                <div
-                                  key={idx}
-                                  className={`rounded-md border px-2.5 py-1.5 text-xs ${
-                                    isCorrect
-                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
-                                      : 'border-slate-200 bg-white text-slate-700'
-                                  }`}
-                                >
-                                  <span className="mr-1.5 font-mono text-[11px] text-slate-400">
-                                    {String.fromCharCode(65 + idx)}.
-                                  </span>
-                                  <MathText text={txt} />
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {totalPages > 1 && (
-                <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
-                  <span>
-                    Page {safePage} of {totalPages.toLocaleString()}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safePage <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      Prev
-                    </button>
-                    <button
-                      type="button"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      Next
-                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
+                        <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className="db-btn inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold"
+                      >
+                        Next
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">
+            <div className="db-panel overflow-hidden">
+              <div className="db-titlebar-muted flex items-center justify-between gap-2 px-3 py-1.5">
+                <h3 className="text-xs font-bold">
                   Step 2: Edit Decrypted Payload
                 </h3>
                 <button
@@ -1057,184 +1319,188 @@ export function EncryptedEncEditor({
                     setEditedRawText(originalRawText);
                     invalidateVerification();
                   }}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="db-btn px-2.5 py-0.5 text-[11px] font-semibold"
                 >
                   Reset
                 </button>
               </div>
-              <textarea
-                rows={14}
-                value={editedRawText}
-                onChange={(e) => {
-                  setEditedRawText(e.target.value);
-                  invalidateVerification();
-                }}
-                spellCheck={false}
-                className="w-full rounded-lg border border-slate-300 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:border-sky-500 focus:outline-none"
-              />
+              <div className="p-3">
+                <textarea
+                  rows={14}
+                  value={editedRawText}
+                  onChange={(e) => {
+                    setEditedRawText(e.target.value);
+                    invalidateVerification();
+                  }}
+                  spellCheck={false}
+                  className="db-sunken w-full bg-[#0B1020] p-3 font-mono text-xs leading-relaxed text-[#E2E8F0] focus:outline-none"
+                />
+              </div>
             </div>
           )}
 
           {/* Step 3: Re-Encrypt, Verify Decrypt & Push */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+          <div className="db-panel overflow-hidden text-xs">
+            <div className="db-titlebar-muted flex items-center gap-2 px-3 py-1.5 font-bold">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               Step 3: Re-Encrypt &amp; Verify Decrypt Before Pushing
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label htmlFor="enc-next-ver" className="block font-medium text-slate-700">
-                  New Version
-                </label>
-                <input
-                  id="enc-next-ver"
-                  type="text"
-                  value={nextVersion}
-                  onChange={(e) => {
-                    setNextVersion(e.target.value);
-                    invalidateVerification();
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono"
-                />
+            <div className="space-y-3 p-3.5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="enc-next-ver" className="block font-bold text-black">
+                    New Version
+                  </label>
+                  <input
+                    id="enc-next-ver"
+                    type="text"
+                    value={nextVersion}
+                    onChange={(e) => {
+                      setNextVersion(e.target.value);
+                      invalidateVerification();
+                    }}
+                    className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="enc-next-comp" className="block font-bold text-black">
+                    Compression
+                  </label>
+                  <select
+                    id="enc-next-comp"
+                    value={compression}
+                    onChange={(e) => {
+                      setCompression(e.target.value as BankCompression);
+                      invalidateVerification();
+                    }}
+                    className="db-input mt-1 w-full px-2.5 py-1.5"
+                  >
+                    <option value="gzip">gzip (Recommended)</option>
+                    <option value="none">none</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="enc-rekey" className="block font-bold text-black">
+                    Encryption Key (Base64)
+                  </label>
+                  <input
+                    id="enc-rekey"
+                    type={showKey ? 'text' : 'password'}
+                    value={reencryptKeyB64}
+                    onChange={(e) => {
+                      setReencryptKeyB64(e.target.value);
+                      invalidateVerification();
+                    }}
+                    className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="enc-next-comp" className="block font-medium text-slate-700">
-                  Compression
-                </label>
-                <select
-                  id="enc-next-comp"
-                  value={compression}
-                  onChange={(e) => {
-                    setCompression(e.target.value as BankCompression);
-                    invalidateVerification();
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5"
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleReencryptAndVerify()}
+                  className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-bold"
                 >
-                  <option value="gzip">gzip (Recommended)</option>
-                  <option value="none">none</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="enc-rekey" className="block font-medium text-slate-700">
-                  Encryption Key (Base64)
-                </label>
-                <input
-                  id="enc-rekey"
-                  type={showKey ? 'text' : 'password'}
-                  value={reencryptKeyB64}
-                  onChange={(e) => {
-                    setReencryptKeyB64(e.target.value);
-                    invalidateVerification();
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono"
-                />
-              </div>
-            </div>
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {busy ? 'Encrypting & Testing Decrypt...' : 'Re-Encrypt & Test Decrypt'}
+                </button>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleReencryptAndVerify()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {busy ? 'Encrypting & Testing Decrypt...' : 'Re-Encrypt & Test Decrypt'}
-              </button>
-
-              {reencryptedBundle && roundTripVerify && (
-                <>
-                  {reencryptedBundle.ciphertextBase64.length <= 2_800_000 && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleStageVerified}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-medium text-slate-800 hover:bg-slate-50"
-                    >
-                      <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                      Stage Both for Commit
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadBlob(
-                        getFileName(encPath) || 'bank.enc',
-                        reencryptedBundle.ciphertextBytes,
-                        'application/octet-stream',
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-slate-700 hover:bg-slate-50"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    {getFileName(encPath) || 'bank.enc'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadBlob(
-                        getFileName(manifestPath) || 'manifest.json',
-                        reencryptedBundle.manifestJsonText,
-                        'application/json;charset=utf-8',
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-slate-700 hover:bg-slate-50"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    {getFileName(manifestPath) || 'manifest.json'}
-                  </button>
-                </>
-              )}
-            </div>
-
-            {reencryptedBundle && roundTripVerify && (
-              <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
-                    <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                    Round-Trip Decrypt Passed — Safe to Push
-                  </span>
-                  <span className="font-mono text-[11px] text-emerald-800">
-                    {formatBytes(roundTripVerify.plaintextBytes)} → {formatBytes(roundTripVerify.ciphertextBytes)}
-                  </span>
-                </div>
-                <div className="grid gap-1.5 font-mono text-[11px] text-emerald-900 sm:grid-cols-2">
-                  <div>✓ Ciphertext SHA-256: {roundTripVerify.ciphertextSha256.slice(0, 16)}…</div>
-                  <div>✓ Plaintext SHA-256: {roundTripVerify.plaintextSha256.slice(0, 16)}…</div>
-                  <div>✓ Manifest AAD verified</div>
-                  <div>✓ AES-256-GCM decrypt matches edited data</div>
-                </div>
-
-                {mode === 'github' && selectedRepo && (
-                  reencryptedBundle.ciphertextBase64.length <= 2_800_000 ? (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-emerald-200 pt-2">
-                      <input
-                        type="text"
-                        value={commitMessage}
-                        onChange={(e) => setCommitMessage(e.target.value)}
-                        placeholder="Commit message"
-                        aria-label="Commit message"
-                        className="min-w-[220px] flex-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs text-slate-900"
-                      />
+                {reencryptedBundle && roundTripVerify && (
+                  <>
+                    {reencryptedBundle.ciphertextBase64.length <= 2_800_000 && (
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleVerifyAndPushDirect()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-1.5 font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+                        onClick={handleStageVerified}
+                        className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
                       >
-                        <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Push Verified .enc + manifest.json to GitHub
+                        <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                        Stage Both for Commit
                       </button>
-                    </div>
-                  ) : (
-                    <div className="border-t border-emerald-200 pt-2 text-[11px] text-emerald-900">
-                      This verified `.enc` is {formatBytes(roundTripVerify.ciphertextBytes)} (above Vercel's ~2.8 MB API push cap). Download both files above and push them to your repo with Git.
-                    </div>
-                  )
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadBlob(
+                          getFileName(encPath) || 'bank.enc',
+                          reencryptedBundle.ciphertextBytes,
+                          'application/octet-stream',
+                        )
+                      }
+                      className="db-btn inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      {getFileName(encPath) || 'bank.enc'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadBlob(
+                          getFileName(manifestPath) || 'manifest.json',
+                          reencryptedBundle.manifestJsonText,
+                          'application/json;charset=utf-8',
+                        )
+                      }
+                      className="db-btn inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      {getFileName(manifestPath) || 'manifest.json'}
+                    </button>
+                  </>
                 )}
               </div>
-            )}
+
+              {reencryptedBundle && roundTripVerify && (
+                <div className="space-y-2.5 border border-[#166534] bg-[#DCFCE7] p-3 text-[#14532D]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold">
+                      <ShieldCheck className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+                      Round-Trip Decrypt Passed — Safe to Push
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      {formatBytes(roundTripVerify.plaintextBytes)} → {formatBytes(roundTripVerify.ciphertextBytes)}
+                    </span>
+                  </div>
+                  <div className="grid gap-1 font-mono text-[11px] sm:grid-cols-2">
+                    <div>✓ Ciphertext SHA-256: {roundTripVerify.ciphertextSha256.slice(0, 16)}…</div>
+                    <div>✓ Plaintext SHA-256: {roundTripVerify.plaintextSha256.slice(0, 16)}…</div>
+                    <div>✓ Manifest AAD verified</div>
+                    <div>✓ AES-256-GCM decrypt matches edited data</div>
+                  </div>
+
+                  {mode === 'github' && selectedRepo && (
+                    reencryptedBundle.ciphertextBase64.length <= 2_800_000 ? (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[#166534]/40 pt-2">
+                        <input
+                          type="text"
+                          value={commitMessage}
+                          onChange={(e) => setCommitMessage(e.target.value)}
+                          placeholder="Commit message"
+                          aria-label="Commit message"
+                          className="db-input min-w-[220px] flex-1 px-2.5 py-1 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleVerifyAndPushDirect()}
+                          className="db-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1 font-bold"
+                        >
+                          <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Push Verified .enc + manifest.json to GitHub
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="border-t border-[#166534]/40 pt-2 text-[11px]">
+                        This verified `.enc` is {formatBytes(roundTripVerify.ciphertextBytes)} (above Vercel's ~2.8 MB API push cap). Download both files above and push them to your repo with Git.
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </>
       )}
@@ -1242,6 +1508,7 @@ export function EncryptedEncEditor({
       {editingModalQuestion !== null && (
         <QuestionEditorModal
           initialQuestion={editingModalQuestion === 'new' ? null : editingModalQuestion}
+          facets={editorFacets}
           onSave={handleSaveQuestion}
           onClose={() => setEditingModalQuestion(null)}
         />

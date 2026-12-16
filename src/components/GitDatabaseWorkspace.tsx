@@ -16,10 +16,12 @@ import {
 import { EncryptedEncEditor } from './EncryptedEncEditor.tsx';
 import { GitHistoryView } from './GitHistoryView.tsx';
 import { GitTableEditor, type ActiveTableFile } from './GitTableEditor.tsx';
+import { HostedBankEncPanel } from './HostedBankEncPanel.tsx';
 import { LegacyBankExtractorPanel } from './LegacyBankExtractorPanel.tsx';
 import { RepoWorkspacePanel } from './RepoWorkspacePanel.tsx';
 import { SqlConsoleView } from './SqlConsoleView.tsx';
 import type { QuestionRecord } from '../shared/types.ts';
+import type { ComponentProps } from 'react';
 import { parseCsvTable, serializeCsvTable } from '../lib/csvCodec.ts';
 import {
   createInitialSandboxState,
@@ -44,9 +46,14 @@ import {
 
 type GitDbSubTab = 'tables' | 'sql' | 'extract' | 'history';
 
+export const HOSTED_BANK_VIRTUAL_PATH = '__hosted_server_bank__.enc';
+
+export type HostedBankPanelProps = ComponentProps<typeof HostedBankEncPanel>;
+
 export interface GitDbStageRequest {
   id: number;
   openExtractor?: boolean;
+  openHostedBank?: boolean;
   changes: RepoChangeInput[];
   openPath?: string;
   notice?: string;
@@ -55,6 +62,7 @@ export interface GitDbStageRequest {
 interface GitDatabaseWorkspaceProps {
   serverDatabases?: Array<{ id: string; githubUrl: string }>;
   bankUnlocked?: boolean;
+  hostedBank?: HostedBankPanelProps;
   onExtractUnlockedBank?: () => Promise<{
     rawPayload: unknown;
     questions: QuestionRecord[];
@@ -81,6 +89,7 @@ function tableNameFromPath(path: string): string {
 export function GitDatabaseWorkspace({
   serverDatabases = [],
   bankUnlocked = false,
+  hostedBank,
   onExtractUnlockedBank,
   pendingStageRequest = null,
   onConsumePendingStage,
@@ -366,6 +375,9 @@ export function GitDatabaseWorkspace({
     if (!pendingStageRequest) return;
     if (pendingStageRequest.openExtractor) {
       setSubTab('extract');
+    } else if (pendingStageRequest.openHostedBank) {
+      setActiveFilePath(HOSTED_BANK_VIRTUAL_PATH);
+      setSubTab('tables');
     }
     if (pendingStageRequest.changes.length > 0) {
       handleStageManyFiles(
@@ -611,17 +623,15 @@ export function GitDatabaseWorkspace({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+      <div className="db-panel flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setSubTab('tables')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              subTab === 'tables'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+              subTab === 'tables' ? 'db-btn-primary' : 'db-btn'
             }`}
           >
             <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -630,10 +640,8 @@ export function GitDatabaseWorkspace({
           <button
             type="button"
             onClick={() => setSubTab('sql')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              subTab === 'sql'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+              subTab === 'sql' ? 'db-btn-primary' : 'db-btn'
             }`}
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -642,10 +650,8 @@ export function GitDatabaseWorkspace({
           <button
             type="button"
             onClick={() => setSubTab('extract')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              subTab === 'extract'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+              subTab === 'extract' ? 'db-btn-primary' : 'db-btn'
             }`}
           >
             <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -654,10 +660,8 @@ export function GitDatabaseWorkspace({
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              subTab === 'history'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+              subTab === 'history' ? 'db-btn-primary' : 'db-btn'
             }`}
           >
             <History className="h-3.5 w-3.5" aria-hidden="true" />
@@ -665,22 +669,22 @@ export function GitDatabaseWorkspace({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {stagedList.length > 0 && (
             <button
               type="button"
               onClick={() => setSubTab('history')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 whitespace-nowrap"
+              className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold whitespace-nowrap"
             >
               <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              Review & Commit ({stagedList.length})
+              Review &amp; Commit ({stagedList.length})
             </button>
           )}
           {mode === 'github' && selectedRepo && (
             <button
               type="button"
               onClick={() => void loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="db-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold whitespace-nowrap"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingRepoTree ? 'animate-spin' : ''}`} aria-hidden="true" />
               Sync Repo
@@ -690,19 +694,19 @@ export function GitDatabaseWorkspace({
       </div>
 
       {bannerNotice && (
-        <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+        <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
           {bannerNotice}
         </div>
       )}
 
       {bannerError && (
-        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+        <div role="alert" className="border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
           {bannerError}
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[290px_minmax(0,1fr)]">
-        <aside className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-[290px_minmax(0,1fr)]">
+        <aside className="space-y-3">
           <RepoWorkspacePanel
             authStatus={authStatus}
             repos={repos}
@@ -728,10 +732,10 @@ export function GitDatabaseWorkspace({
             }}
           />
 
-          <section className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">Tables & Files</h2>
-              <div className="flex items-center gap-1.5">
+          <section className="db-panel overflow-hidden">
+            <div className="db-titlebar-muted flex items-center justify-between gap-2 px-3 py-1.5">
+              <h2 className="text-xs font-bold tracking-wide">Tables &amp; Files</h2>
+              <div className="flex items-center gap-1">
                 <input
                   ref={importInputRef}
                   type="file"
@@ -776,9 +780,9 @@ export function GitDatabaseWorkspace({
                   type="button"
                   onClick={() => importInputRef.current?.click()}
                   title="Import JSON/CSV/SQL/.enc file"
-                  className="rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                  className="db-btn p-1"
                 >
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Upload className="h-3 w-3" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -788,7 +792,7 @@ export function GitDatabaseWorkspace({
                     setSubTab('tables');
                   }}
                   title="Open .enc Question Editor (Repo, URL, or Local 40MB+ file)"
-                  className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100 whitespace-nowrap"
+                  className="db-btn inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-bold text-[#000080] whitespace-nowrap"
                 >
                   <Lock className="h-3 w-3" aria-hidden="true" />
                   .enc
@@ -796,134 +800,179 @@ export function GitDatabaseWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowNewTable((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                  className="db-btn-primary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
                 >
                   <Plus className="h-3 w-3" aria-hidden="true" />
-                  New Table
+                  New
                 </button>
               </div>
             </div>
 
-            <div className="mt-1.5 truncate font-mono text-[11px] text-slate-500">
-              {repoDisplayLabel} · {activeBranch}
-            </div>
+            <div className="p-3">
+              <div className="truncate font-mono text-[11px] text-[#404040]">
+                {repoDisplayLabel} · {activeBranch}
+              </div>
 
-            {showNewTable && (
-              <form onSubmit={handleCreateTableSubmit} className="mt-3 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <div>
-                  <label htmlFor="new-table-name" className="block text-xs font-medium text-slate-700">
-                    Table Name
-                  </label>
-                  <input
-                    id="new-table-name"
-                    type="text"
-                    value={newTableName}
-                    onChange={(e) => setNewTableName(e.target.value)}
-                    required
-                    placeholder="customers"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="new-table-fmt" className="block text-xs font-medium text-slate-700">
-                    Storage Format
-                  </label>
-                  <select
-                    id="new-table-fmt"
-                    value={newTableFormat}
-                    onChange={(e) => setNewTableFormat(e.target.value as 'json' | 'csv')}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                  >
-                    <option value="json">JSON (.json)</option>
-                    <option value="csv">CSV (.csv)</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="new-table-cols" className="block text-xs font-medium text-slate-700">
-                    Columns (comma-separated)
-                  </label>
-                  <input
-                    id="new-table-cols"
-                    type="text"
-                    value={newTableCols}
-                    onChange={(e) => setNewTableCols(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    className="flex-1 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
-                  >
-                    Create
-                  </button>
+              {showNewTable && (
+                <form onSubmit={handleCreateTableSubmit} className="db-group mt-2.5 space-y-2 p-2.5">
+                  <div>
+                    <label htmlFor="new-table-name" className="block text-[11px] font-bold text-black">
+                      Table Name
+                    </label>
+                    <input
+                      id="new-table-name"
+                      type="text"
+                      value={newTableName}
+                      onChange={(e) => setNewTableName(e.target.value)}
+                      required
+                      placeholder="customers"
+                      className="db-input mt-0.5 w-full px-2 py-1 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="new-table-fmt" className="block text-[11px] font-bold text-black">
+                      Storage Format
+                    </label>
+                    <select
+                      id="new-table-fmt"
+                      value={newTableFormat}
+                      onChange={(e) => setNewTableFormat(e.target.value as 'json' | 'csv')}
+                      className="db-input mt-0.5 w-full px-2 py-1 text-xs"
+                    >
+                      <option value="json">JSON (.json)</option>
+                      <option value="csv">CSV (.csv)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="new-table-cols" className="block text-[11px] font-bold text-black">
+                      Columns (comma-separated)
+                    </label>
+                    <input
+                      id="new-table-cols"
+                      type="text"
+                      value={newTableCols}
+                      onChange={(e) => setNewTableCols(e.target.value)}
+                      className="db-input mt-0.5 w-full px-2 py-1 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="submit"
+                      className="db-btn-primary flex-1 px-2.5 py-1 text-xs font-bold"
+                    >
+                      Create
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewTable(false)}
+                      className="db-btn px-2.5 py-1 text-xs font-medium"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="db-sunken mt-2.5 max-h-80 overflow-y-auto p-0.5">
+                {hostedBank && (
                   <button
                     type="button"
-                    onClick={() => setShowNewTable(false)}
-                    className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                    onClick={() => {
+                      setActiveFilePath(HOSTED_BANK_VIRTUAL_PATH);
+                      setSubTab('tables');
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 border-b border-[#C0C0C0] px-2 py-1.5 text-left text-xs ${
+                      activeFilePath === HOSTED_BANK_VIRTUAL_PATH
+                        ? 'bg-[#000080] text-white'
+                        : 'bg-[#EEF4FC] text-black hover:bg-[#DCE8FA]'
+                    }`}
                   >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="mt-3 max-h-80 space-y-1 overflow-y-auto pr-0.5">
-              {dataAndSqlFiles.length > 0 ? (
-                dataAndSqlFiles.map((f) => {
-                  const isActive = activeFilePath === f.path;
-                  const isDirty = Boolean(stagedChanges[f.path]);
-                  return (
-                    <button
-                      key={f.path}
-                      type="button"
-                      onClick={() => handleSelectFile(f.path)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        isActive ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Lock
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          activeFilePath === HOSTED_BANK_VIRTUAL_PATH ? 'text-white' : 'text-[#000080]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate font-mono font-bold">
+                        Hosted / Server (.enc)
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono text-[10px] font-bold uppercase ${
+                        activeFilePath === HOSTED_BANK_VIRTUAL_PATH
+                          ? 'text-[#DCE8FA]'
+                          : hostedBank.phase === 'unlocked'
+                            ? 'text-[#14532D]'
+                            : 'text-[#404040]'
                       }`}
                     >
-                      <span className="flex min-w-0 items-center gap-2">
-                        {f.format === 'csv' ? (
-                          <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                        ) : f.format === 'sql' ? (
-                          <FileText className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                        ) : f.format === 'enc' ? (
-                          <Lock className="h-3.5 w-3.5 shrink-0 text-sky-500" aria-hidden="true" />
-                        ) : (
-                          <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                        )}
-                        <span className="truncate font-mono">{f.path}</span>
-                      </span>
-                      <span
-                        className={`shrink-0 font-mono text-[10px] uppercase ${
-                          isDirty
-                            ? isActive
-                              ? 'text-amber-300'
-                              : 'text-amber-700 font-semibold'
-                            : isActive
-                              ? 'text-slate-300'
-                              : 'text-slate-400'
+                      {hostedBank.phase === 'unlocked' ? 'OPEN' : 'ENC'}
+                    </span>
+                  </button>
+                )}
+
+                {dataAndSqlFiles.length > 0 ? (
+                  dataAndSqlFiles.map((f) => {
+                    const isActive = activeFilePath === f.path;
+                    const isDirty = Boolean(stagedChanges[f.path]);
+                    return (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => handleSelectFile(f.path)}
+                        className={`flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs ${
+                          isActive ? 'bg-[#000080] text-white' : 'text-black hover:bg-[#DCE8FA]'
                         }`}
                       >
-                        {isDirty ? 'MOD' : f.format}
-                      </span>
-                    </button>
-                  );
-                })
-              ) : (
-                <div className="py-4 text-center text-xs text-slate-500">
-                  {loadingRepoTree
-                    ? 'Scanning repository files...'
-                    : 'No JSON, CSV, or SQL files yet. Click "+ New Table" to create one.'}
-                </div>
-              )}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {f.format === 'csv' ? (
+                            <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                          ) : f.format === 'sql' ? (
+                            <FileText className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                          ) : f.format === 'enc' ? (
+                            <Lock
+                              className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-white' : 'text-[#000080]'}`}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                          )}
+                          <span className="truncate font-mono">{f.path}</span>
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono text-[10px] uppercase ${
+                            isDirty
+                              ? isActive
+                                ? 'text-[#FDE68A] font-bold'
+                                : 'text-[#B45309] font-bold'
+                              : isActive
+                                ? 'text-[#DCE8FA]'
+                                : 'text-[#555555]'
+                          }`}
+                        >
+                          {isDirty ? 'MOD' : f.format}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="py-4 text-center text-xs text-[#404040]">
+                    {loadingRepoTree
+                      ? 'Scanning repository files...'
+                      : 'No JSON, CSV, or SQL files yet. Click "+ New" to create one.'}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
         </aside>
 
         <div className="min-w-0 space-y-4">
           {subTab === 'tables' &&
-            (activeFilePath && inferFormat(activeFilePath) === 'enc' ? (
+            (activeFilePath === HOSTED_BANK_VIRTUAL_PATH && hostedBank ? (
+              <HostedBankEncPanel {...hostedBank} />
+            ) : activeFilePath && inferFormat(activeFilePath) === 'enc' ? (
               <EncryptedEncEditor
                 encPath={activeFilePath}
                 mode={mode}

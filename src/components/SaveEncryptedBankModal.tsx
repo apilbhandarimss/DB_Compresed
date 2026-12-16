@@ -190,206 +190,208 @@ export function SaveEncryptedBankModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="save-enc-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
     >
-      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
-        <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3">
+      <div className="db-window flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden">
+        <div className="db-titlebar flex items-center justify-between gap-3 px-3 py-1.5">
           <div className="flex items-center gap-2">
-            <Lock className="h-4 w-4 text-sky-600" aria-hidden="true" />
-            <h2 id="save-enc-title" className="text-base font-semibold text-slate-900">
-              Re-Encrypt & Save Question Bank (`bank.enc`)
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <h2 id="save-enc-title" className="text-xs font-bold">
+              Re-Encrypt &amp; Save Question Bank (bank.enc)
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+            className="db-btn flex h-5 w-5 items-center justify-center p-0 text-black"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 
-        <form onSubmit={handleEncrypt} className="mt-4 space-y-3.5 text-xs">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="se-version" className="block font-medium text-slate-700">
-                New Bank Version
-              </label>
-              <input
-                id="se-version"
-                type="text"
-                required
-                value={bankVersion}
-                onChange={(e) => setBankVersion(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono"
-              />
-            </div>
-            <div>
-              <label htmlFor="se-comp" className="block font-medium text-slate-700">
-                Compression
-              </label>
-              <select
-                id="se-comp"
-                value={compression}
-                onChange={(e) => setCompression(e.target.value as BankCompression)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
-              >
-                <option value="gzip">gzip (Recommended)</option>
-                <option value="none">none</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="se-key" className="block font-medium text-slate-700">
-                BANK_MASTER_KEY_B64 (256-bit Base64)
-              </label>
-              <button
-                type="button"
-                onClick={() => setMasterKeyB64(generateRandomMasterKeyB64())}
-                className="font-medium text-sky-700 hover:underline"
-              >
-                Generate New Key
-              </button>
-            </div>
-            <div className="relative mt-1">
-              <input
-                id="se-key"
-                type={showKey ? 'text' : 'password'}
-                required
-                value={masterKeyB64}
-                onChange={(e) => setMasterKeyB64(e.target.value)}
-                placeholder="Enter your 32-byte base64 master key"
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-9 font-mono text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label={showKey ? 'Hide key' : 'Show key'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500"
-              >
-                {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            {busy ? 'Encrypting & Verifying Decrypt...' : 'Encrypt & Verify Decrypt (AES-256-GCM)'}
-          </button>
-        </form>
-
-        {status && (
-          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-            {status}
-          </div>
-        )}
-        {error && (
-          <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-            {error}
-          </div>
-        )}
-
-        {bundle && roundTripVerify && (
-          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
-                <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                Pre-Push Decrypt Verification Passed
+        <div className="overflow-y-auto bg-[#D4D0C8] p-5">
+          <form onSubmit={handleEncrypt} className="space-y-3.5 text-xs">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="se-version" className="block font-bold text-black">
+                  New Bank Version
+                </label>
+                <input
+                  id="se-version"
+                  type="text"
+                  required
+                  value={bankVersion}
+                  onChange={(e) => setBankVersion(e.target.value)}
+                  className="db-input mt-1 w-full px-2.5 py-1.5 font-mono"
+                />
               </div>
-              <div className="font-mono text-[11px] text-emerald-800">
-                AES-256-GCM decrypt + SHA-256 ({roundTripVerify.plaintextSha256.slice(0, 14)}…) + AAD verified
+              <div>
+                <label htmlFor="se-comp" className="block font-bold text-black">
+                  Compression
+                </label>
+                <select
+                  id="se-comp"
+                  value={compression}
+                  onChange={(e) => setCompression(e.target.value as BankCompression)}
+                  className="db-input mt-1 w-full px-2.5 py-1.5"
+                >
+                  <option value="gzip">gzip (Recommended)</option>
+                  <option value="none">none</option>
+                </select>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  downloadBinary(bundle.manifest.encryptedFileName || 'bank.enc', bundle.ciphertextBytes)
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-800 hover:bg-slate-50"
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Download bank.enc
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadText('manifest.json', bundle.manifestJsonText)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-800 hover:bg-slate-50"
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Download manifest.json
-              </button>
-            </div>
 
-            {githubConnected && repos.length > 0 && (
-              <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                  <FolderGit2 className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                  Commit Encrypted Update Directly to GitHub
-                </div>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  <select
-                    value={targetRepoFullName}
-                    onChange={(e) => {
-                      setTargetRepoFullName(e.target.value);
-                      const found = repos.find((r) => r.fullName === e.target.value);
-                      if (found) setTargetBranch(found.defaultBranch);
-                    }}
-                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs sm:col-span-2"
-                  >
-                    {repos.map((r) => (
-                      <option key={r.id} value={r.fullName}>
-                        {r.fullName}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={targetFolder}
-                    onChange={(e) => setTargetFolder(e.target.value)}
-                    placeholder="dist-bank"
-                    aria-label="Target folder"
-                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
-                  />
-                </div>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  <input
-                    type="text"
-                    value={targetBranch}
-                    onChange={(e) => setTargetBranch(e.target.value)}
-                    placeholder="main"
-                    aria-label="Target branch"
-                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={commitMessage}
-                    onChange={(e) => setCommitMessage(e.target.value)}
-                    placeholder="Commit message"
-                    aria-label="Commit message"
-                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:col-span-2"
-                  />
-                </div>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="se-key" className="block font-bold text-black">
+                  BANK_MASTER_KEY_B64 (256-bit Base64)
+                </label>
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={handleCommitToGitHub}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 font-medium text-white hover:bg-sky-700 disabled:opacity-60"
+                  onClick={() => setMasterKeyB64(generateRandomMasterKeyB64())}
+                  className="font-bold text-[#000080] underline"
                 >
-                  <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Commit bank.enc + manifest.json to GitHub
+                  Generate New Key
                 </button>
               </div>
-            )}
-          </div>
-        )}
+              <div className="relative mt-1">
+                <input
+                  id="se-key"
+                  type={showKey ? 'text' : 'password'}
+                  required
+                  value={masterKeyB64}
+                  onChange={(e) => setMasterKeyB64(e.target.value)}
+                  placeholder="Enter your 32-byte base64 master key"
+                  className="db-input w-full py-1.5 pl-2.5 pr-9 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((v) => !v)}
+                  aria-label={showKey ? 'Hide key' : 'Show key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#404040]"
+                >
+                  {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="db-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 font-semibold"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {busy ? 'Encrypting & Verifying Decrypt...' : 'Encrypt & Verify Decrypt (AES-256-GCM)'}
+            </button>
+          </form>
+
+          {status && (
+            <div className="mt-3 border border-[#14532D] bg-[#DCFCE7] px-3 py-2 text-xs font-semibold text-[#14532D]">
+              {status}
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="mt-3 border border-[#991B1B] bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#7F1D1D]">
+              {error}
+            </div>
+          )}
+
+          {bundle && roundTripVerify && (
+            <div className="mt-4 space-y-3 border-t border-[#808080] pt-4 text-xs">
+              <div className="border border-[#14532D] bg-[#DCFCE7] p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-[#14532D]">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  Pre-Push Decrypt Verification Passed
+                </div>
+                <div className="font-mono text-[11px] text-[#14532D]">
+                  AES-256-GCM decrypt + SHA-256 ({roundTripVerify.plaintextSha256.slice(0, 14)}…) + AAD verified
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadBinary(bundle.manifest.encryptedFileName || 'bank.enc', bundle.ciphertextBytes)
+                  }
+                  className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Download bank.enc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadText('manifest.json', bundle.manifestJsonText)}
+                  className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Download manifest.json
+                </button>
+              </div>
+
+              {githubConnected && repos.length > 0 && (
+                <div className="db-group space-y-2.5 p-3">
+                  <div className="flex items-center gap-1.5 font-bold text-black">
+                    <FolderGit2 className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                    Commit Encrypted Update Directly to GitHub
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <select
+                      value={targetRepoFullName}
+                      onChange={(e) => {
+                        setTargetRepoFullName(e.target.value);
+                        const found = repos.find((r) => r.fullName === e.target.value);
+                        if (found) setTargetBranch(found.defaultBranch);
+                      }}
+                      className="db-input px-2 py-1 font-mono text-xs sm:col-span-2"
+                    >
+                      {repos.map((r) => (
+                        <option key={r.id} value={r.fullName}>
+                          {r.fullName}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={targetFolder}
+                      onChange={(e) => setTargetFolder(e.target.value)}
+                      placeholder="dist-bank"
+                      aria-label="Target folder"
+                      className="db-input px-2 py-1 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={targetBranch}
+                      onChange={(e) => setTargetBranch(e.target.value)}
+                      placeholder="main"
+                      aria-label="Target branch"
+                      className="db-input px-2 py-1 font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={commitMessage}
+                      onChange={(e) => setCommitMessage(e.target.value)}
+                      placeholder="Commit message"
+                      aria-label="Commit message"
+                      className="db-input px-2 py-1 text-xs sm:col-span-2"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCommitToGitHub}
+                    className="db-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold"
+                  >
+                    <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Commit bank.enc + manifest.json to GitHub
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -48,8 +48,9 @@ export interface BankManifest {
 }
 
 export interface AccessRequestBody {
-  userId: string;
-  passphrase: string;
+  userId?: string;
+  passphrase?: string;
+  mode?: 'passphrase' | 'server-auto';
 }
 
 export interface SessionInfo {
@@ -112,6 +113,7 @@ export interface AdminRevokeResponse {
 export interface SetupStatusResponse {
   passphraseConfigured: boolean;
   masterKeyConfigured: boolean;
+  autoUnlockAvailable: boolean;
   requiresFirstRunSetup: boolean;
   storageMode: 'kv' | 'memory';
   defaultSourceUrl: string;

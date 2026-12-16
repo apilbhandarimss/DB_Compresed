@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { isPassphraseConfigured, verifyUserPassphrase } from '../api/_lib/auth.ts';
+import {
+  appendRowToRawPayload,
+  deleteRowFromRawPayload,
+  extractNormalizedQuestionsFromPayload,
+  inspectAutoDataset,
+  updateRowInRawPayload,
+} from '../src/lib/autoDatasetDetector.ts';
 import { parseCsvTable, serializeCsvTable } from '../src/lib/csvCodec.ts';
 import { parseJsonTable, serializeJsonTable } from '../src/lib/jsonTableCodec.ts';
 import {
@@ -685,3 +692,77 @@ test('Passphrase Bank API enforces auth, blocks SSRF URLs, and supports query, a
     else delete process.env.GITHUB_BANK_URL;
   }
 });
+
+test('Auto-dataset detector builds tables for arbitrary nested data and enables Load Questions only when question format matches', () => {
+  // 1. Arbitrary nested unknown JSON (non-question)
+  const nestedInventory = {
+    east: {
+      sensors: [
+        { sku: 'TEMP-01', temp_c: 23.5, calibrated: true },
+        { sku: 'HUM-02', temp_c: 24.0, calibrated: false, notes: 'spare' },
+      ],
+    },
+  };
+  const invAnalysis = inspectAutoDataset(nestedInventory);
+  assert.equal(invAnalysis.shape.kind, 'nested-map');
+  assert.deepEqual(invAnalysis.groupColumns, ['_group', '_subgroup']);
+  assert.deepEqual(invAnalysis.columns, ['sku', 'temp_c', 'calibrated', 'notes']);
+  assert.equal(invAnalysis.totalRows, 2);
+  assert.equal(invAnalysis.questionDetection.detected, false);
+
+  const editedInv = updateRowInRawPayload(nestedInventory, invAnalysis, 0, {
+    ...invAnalysis.rows[0],
+    temp_c: 25.1,
+  }) as typeof nestedInventory;
+  assert.equal(editedInv.east.sensors[0].temp_c, 25.1);
+
+  const appendedInv = appendRowToRawPayload(nestedInventory, invAnalysis, {
+    sku: 'PRES-03',
+    temp_c: 21.0,
+    calibrated: true,
+  }) as typeof nestedInventory;
+  assert.equal(appendedInv.east.sensors.length, 3);
+
+  const deletedInv = deleteRowFromRawPayload(nestedInventory, invAnalysis, 1) as typeof nestedInventory;
+  assert.equal(deletedInv.east.sensors.length, 1);
+
+  // 2. Single question object in exact user format
+  const singleQuestionObj = {
+    id: '3cef6a446e41',
+    chapter_no: '1.1',
+    chapter: 'Sets and logic',
+    question:
+      'On the set $A = \\{1, 2, 3\\}$, the relation $R = \\{(1,1), (2,2), (3,3), (1,2), (2,1), (2,3), (3,2)\\}$ is',
+    options: [
+      'an equivalence relation',
+      'reflexive and transitive but not symmetric',
+      'reflexive and symmetric but not transitive',
+      'symmetric and transitive but not reflexive',
+    ],
+  };
+
+  const singleAnalysis = inspectAutoDataset(singleQuestionObj);
+  assert.equal(singleAnalysis.shape.kind, 'object');
+  assert.deepEqual(singleAnalysis.columns, [
+    'id',
+    'chapter_no',
+    'chapter',
+    'question',
+    'options',
+  ]);
+  assert.equal(singleAnalysis.totalRows, 1);
+  assert.equal(singleAnalysis.questionDetection.detected, true);
+
+  const normalizedSingle = extractNormalizedQuestionsFromPayload(singleQuestionObj);
+  assert.equal(normalizedSingle.length, 1);
+  assert.equal(normalizedSingle[0].id, '3cef6a446e41');
+  assert.equal(normalizedSingle[0].chapter_no, '1.1');
+  assert.equal(normalizedSingle[0].options.length, 4);
+
+  // 3. Nested question bank
+  const nestedQBank = inspectAutoDataset(SAMPLE_QUESTION_BANK_PAYLOAD);
+  assert.equal(nestedQBank.questionDetection.detected, true);
+  assert.ok(nestedQBank.columns.includes('question'));
+  assert.ok(nestedQBank.columns.includes('options'));
+});
+

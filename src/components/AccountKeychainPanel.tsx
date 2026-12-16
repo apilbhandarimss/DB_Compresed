@@ -42,7 +42,7 @@ export function AccountKeychainPanel({
 }: AccountKeychainPanelProps) {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [privateRepos, setPrivateRepos] = useState<RepoSummary[]>([]);
-  const [selectedKeystoreRepo, setSelectedKeystoreRepo] = useState<string>(''); // "owner/name"
+  const [selectedKeystoreRepo, setSelectedKeystoreRepo] = useState<string>('');
   const [keystoreBranch, setKeystoreBranch] = useState<string>('main');
   const [keystoreExists, setKeystoreExists] = useState<boolean>(false);
   const [envelope, setEnvelope] = useState<EncryptedKeystoreEnvelope | null>(null);
@@ -113,7 +113,6 @@ export function AccountKeychainPanel({
     }
   }, [selectedKeystoreRepo, keystoreBranch, authStatus?.connected, checkKeystoreFile]);
 
-  // Wipe passphrase & decrypted profiles from memory on unmount
   useEffect(() => {
     return () => {
       setKeychainPassphrase('');
@@ -320,243 +319,243 @@ export function AccountKeychainPanel({
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="db-panel overflow-hidden">
+      <div className="db-titlebar-muted flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs font-bold">
         <div className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-sky-600" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-slate-900">
-            Saved Master Keys (Encrypted GitHub Account Keychain)
-          </h3>
+          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Saved Master Keys (Encrypted GitHub Account Keychain)</span>
         </div>
 
         {authStatus?.connected && authStatus.user && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-bold text-[#14532D]">
+            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
             @{authStatus.user.login}
           </span>
         )}
       </div>
 
-      <p className="text-xs leading-relaxed text-slate-600">
-        Save your <code className="font-mono">BANK_MASTER_KEY_B64</code> and external database links
-        or repos directly in a <strong>private</strong> repository in your GitHub account,
-        end-to-end encrypted in your browser with <code className="font-mono">PBKDF2-SHA256</code> +{' '}
-        <code className="font-mono">AES-256-GCM</code> before upload.
-      </p>
+      <div className="p-4 space-y-3 text-xs">
+        <p className="leading-relaxed text-[#222222]">
+          Save your <code className="font-mono">BANK_MASTER_KEY_B64</code> and external database links
+          or repos directly in a <strong>private</strong> repository in your GitHub account,
+          end-to-end encrypted in your browser with <code className="font-mono">PBKDF2-SHA256</code> +{' '}
+          <code className="font-mono">AES-256-GCM</code> before upload.
+        </p>
 
-      {statusMsg && (
-        <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
-          {statusMsg}
-        </div>
-      )}
-      {errorMsg && (
-        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-          {errorMsg}
-        </div>
-      )}
-
-      {!authStatus?.connected ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            disabled={busy || authStatus?.oauthConfigured === false}
-            onClick={handleGitHubLoginPopup}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            <Github className="h-3.5 w-3.5" aria-hidden="true" />
-            Sign in with GitHub to Access Saved Keys
-          </button>
-          {authStatus?.oauthConfigured === false && (
-            <span className="text-xs text-amber-800">
-              Configure <code className="font-mono">GITHUB_CLIENT_ID</code> &{' '}
-              <code className="font-mono">GITHUB_CLIENT_SECRET</code> to enable GitHub account saving.
-            </span>
-          )}
-        </div>
-      ) : privateRepos.length === 0 ? (
-        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-700">
-            For security, saved master keys can only be stored in a <strong>private</strong> GitHub
-            repository. Create a private <code className="font-mono">{DEFAULT_KEYSTORE_REPO_NAME}</code>{' '}
-            repository in your account to store your encrypted keychain.
-          </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleCreatePrivateKeystoreRepo}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Create Private Keystore Repo ({DEFAULT_KEYSTORE_REPO_NAME})
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="keystore-repo-select" className="block text-xs font-medium text-slate-700">
-                Private Keystore Repository
-              </label>
-              <select
-                id="keystore-repo-select"
-                value={selectedKeystoreRepo}
-                onChange={(e) => {
-                  const full = e.target.value;
-                  setSelectedKeystoreRepo(full);
-                  const found = privateRepos.find((r) => r.fullName === full);
-                  if (found) setKeystoreBranch(found.defaultBranch);
-                  setUnlockedProfiles(null);
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs"
-              >
-                {privateRepos.map((r) => (
-                  <option key={r.id} value={r.fullName}>
-                    {r.fullName} (private)
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex items-end">
-              {!privateRepos.some((r) => r.name === DEFAULT_KEYSTORE_REPO_NAME) && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleCreatePrivateKeystoreRepo}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New Private {DEFAULT_KEYSTORE_REPO_NAME}
-                </button>
-              )}
-            </div>
+        {statusMsg && (
+          <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-semibold text-[#000080]">
+            {statusMsg}
           </div>
+        )}
+        {errorMsg && (
+          <div role="alert" className="border border-[#991B1B] bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#7F1D1D]">
+            {errorMsg}
+          </div>
+        )}
 
-          {unlockedProfiles === null ? (
-            <form onSubmit={handleUnlockOrCreateKeystore} className="flex flex-wrap items-end gap-2.5">
-              <div className="min-w-[220px] flex-1">
-                <label htmlFor="keychain-pass" className="block text-xs font-medium text-slate-700">
-                  {keystoreExists
-                    ? 'Keychain Passphrase (to decrypt saved keys)'
-                    : 'Create Keychain Passphrase (min 8 chars)'}
+        {!authStatus?.connected ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={busy || authStatus?.oauthConfigured === false}
+              onClick={handleGitHubLoginPopup}
+              className="db-btn-primary inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold"
+            >
+              <Github className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign in with GitHub to Access Saved Keys
+            </button>
+            {authStatus?.oauthConfigured === false && (
+              <span className="text-xs text-[#7F1D1D]">
+                Configure <code className="font-mono">GITHUB_CLIENT_ID</code> &amp;{' '}
+                <code className="font-mono">GITHUB_CLIENT_SECRET</code> to enable GitHub account saving.
+              </span>
+            )}
+          </div>
+        ) : privateRepos.length === 0 ? (
+          <div className="db-group space-y-2.5 p-3">
+            <p className="text-xs text-black">
+              For security, saved master keys can only be stored in a <strong>private</strong> GitHub
+              repository. Create a private <code className="font-mono">{DEFAULT_KEYSTORE_REPO_NAME}</code>{' '}
+              repository in your account to store your encrypted keychain.
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleCreatePrivateKeystoreRepo}
+              className="db-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Create Private Keystore Repo ({DEFAULT_KEYSTORE_REPO_NAME})
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="keystore-repo-select" className="block text-xs font-bold text-black">
+                  Private Keystore Repository
                 </label>
-                <input
-                  id="keychain-pass"
-                  type="password"
-                  required
-                  minLength={8}
-                  value={keychainPassphrase}
-                  onChange={(e) => setKeychainPassphrase(e.target.value)}
-                  placeholder="Enter your keychain passphrase"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-              >
-                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                {keystoreExists ? 'Unlock Saved Keys' : 'Initialize Encrypted Keystore'}
-              </button>
-            </form>
-          ) : (
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  Keychain Unlocked ({unlockedProfiles.length} saved)
-                </span>
-                <button
-                  type="button"
-                  onClick={handleLockKeychain}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                <select
+                  id="keystore-repo-select"
+                  value={selectedKeystoreRepo}
+                  onChange={(e) => {
+                    const full = e.target.value;
+                    setSelectedKeystoreRepo(full);
+                    const found = privateRepos.find((r) => r.fullName === full);
+                    if (found) setKeystoreBranch(found.defaultBranch);
+                    setUnlockedProfiles(null);
+                  }}
+                  className="db-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <Lock className="h-3 w-3" aria-hidden="true" />
-                  Lock Keychain
-                </button>
+                  {privateRepos.map((r) => (
+                    <option key={r.id} value={r.fullName}>
+                      {r.fullName} (private)
+                    </option>
+                  ))}
+                </select>
               </div>
-
-              {draftToSave && draftToSave.masterKeyB64.trim() && (
-                <div className="flex flex-wrap items-end gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
-                  <div className="min-w-[180px] flex-1">
-                    <label htmlFor="save-profile-label" className="block text-[11px] font-medium text-slate-700">
-                      Save Current Link / Repo + Master Key as
-                    </label>
-                    <input
-                      id="save-profile-label"
-                      type="text"
-                      value={saveLabel}
-                      onChange={(e) => setSaveLabel(e.target.value)}
-                      placeholder="e.g. IOE Question Bank 2026"
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                    />
-                  </div>
+              <div className="flex items-end">
+                {!privateRepos.some((r) => r.name === DEFAULT_KEYSTORE_REPO_NAME) && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleSaveDraftProfile}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-60"
+                    onClick={handleCreatePrivateKeystoreRepo}
+                    className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Save to Account
+                    New Private {DEFAULT_KEYSTORE_REPO_NAME}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {unlockedProfiles === null ? (
+              <form onSubmit={handleUnlockOrCreateKeystore} className="flex flex-wrap items-end gap-2.5">
+                <div className="min-w-[220px] flex-1">
+                  <label htmlFor="keychain-pass" className="block text-xs font-bold text-black">
+                    {keystoreExists
+                      ? 'Keychain Passphrase (to decrypt saved keys)'
+                      : 'Create Keychain Passphrase (min 8 chars)'}
+                  </label>
+                  <input
+                    id="keychain-pass"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={keychainPassphrase}
+                    onChange={(e) => setKeychainPassphrase(e.target.value)}
+                    placeholder="Enter your keychain passphrase"
+                    className="db-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="db-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                  {keystoreExists ? 'Unlock Saved Keys' : 'Initialize Encrypted Keystore'}
+                </button>
+              </form>
+            ) : (
+              <div className="db-sunken space-y-3 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C0C0C0] pb-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#14532D]">
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    Keychain Unlocked ({unlockedProfiles.length} saved)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLockKeychain}
+                    className="db-btn inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold"
+                  >
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Lock Keychain
                   </button>
                 </div>
-              )}
 
-              {unlockedProfiles.length === 0 ? (
-                <p className="py-2 text-xs text-slate-500">
-                  No saved master keys yet. Enter a database link/repo + master key above and click
-                  "Save to Account".
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {unlockedProfiles.map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                          {p.sourceType === 'github' ? (
-                            <FolderGit2 className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                          ) : (
-                            <Database className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                          )}
-                          <span>{p.label}</span>
-                        </div>
-                        <div className="truncate font-mono text-[11px] text-slate-500">
-                          {p.sourceType === 'github'
-                            ? `${p.repoOwner}/${p.repoName}@${p.branch} · ${p.encPath}`
-                            : p.sourceUrl}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void onSelectProfileToUnlock(p)}
-                          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-                        >
-                          Unlock Bank
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDeleteProfile(p.id)}
-                          aria-label={`Delete ${p.label}`}
-                          className="rounded-md border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
+                {draftToSave && draftToSave.masterKeyB64.trim() && (
+                  <div className="db-group flex flex-wrap items-end gap-2 p-2.5">
+                    <div className="min-w-[180px] flex-1">
+                      <label htmlFor="save-profile-label" className="block text-[11px] font-bold text-black">
+                        Save Current Link / Repo + Master Key as
+                      </label>
+                      <input
+                        id="save-profile-label"
+                        type="text"
+                        value={saveLabel}
+                        onChange={(e) => setSaveLabel(e.target.value)}
+                        placeholder="e.g. Question Bank 2026"
+                        className="db-input mt-1 w-full px-2.5 py-1 text-xs"
+                      />
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleSaveDraftProfile}
+                      className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Save to Account
+                    </button>
+                  </div>
+                )}
+
+                {unlockedProfiles.length === 0 ? (
+                  <p className="py-2 text-xs text-[#404040]">
+                    No saved master keys yet. Enter a database link/repo + master key above and click
+                    &ldquo;Save to Account&rdquo;.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {unlockedProfiles.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border border-[#808080] bg-[#F4F3EE] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-bold text-black">
+                            {p.sourceType === 'github' ? (
+                              <FolderGit2 className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                            ) : (
+                              <Database className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
+                            )}
+                            <span>{p.label}</span>
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-[#404040]">
+                            {p.sourceType === 'github'
+                              ? `${p.repoOwner}/${p.repoName}@${p.branch} · ${p.encPath}`
+                              : p.sourceUrl}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void onSelectProfileToUnlock(p)}
+                            className="db-btn-primary px-3 py-1 text-xs font-semibold"
+                          >
+                            Unlock Bank
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteProfile(p.id)}
+                            aria-label={`Delete ${p.label}`}
+                            className="db-btn p-1.5 text-[#991B1B]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -44,13 +44,16 @@ export function getAppUrl(req?: ApiRequest): string {
       // Ignore placeholder or malformed APP_URL values (e.g. "MY_APP_URL")
     }
   }
+  const rawHost = req ? getHeader(req, 'x-forwarded-host') || getHeader(req, 'host') : undefined;
+  const forwardedHost = rawHost?.split(',')[0]?.trim();
+  if (forwardedHost) {
+    const protoHeader = req ? getHeader(req, 'x-forwarded-proto')?.split(',')[0]?.trim() : undefined;
+    const proto =
+      protoHeader ||
+      (forwardedHost.startsWith('localhost') || forwardedHost.startsWith('127.0.0.1') ? 'http' : 'https');
+    return `${proto}://${forwardedHost}`;
+  }
   if (process.env['VERCEL'] === '1') {
-    const rawHost = req ? getHeader(req, 'x-forwarded-host') || getHeader(req, 'host') : undefined;
-    const forwardedHost = rawHost?.split(',')[0]?.trim();
-    if (forwardedHost) {
-      const proto = forwardedHost.startsWith('localhost') ? 'http' : 'https';
-      return `${proto}://${forwardedHost}`;
-    }
     const vercelHost =
       process.env['VERCEL_PROJECT_PRODUCTION_URL']?.trim() ||
       process.env['VERCEL_URL']?.trim();

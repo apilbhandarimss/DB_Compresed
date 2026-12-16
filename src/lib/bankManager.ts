@@ -10,7 +10,14 @@ import type {
   SessionValidateResponse,
   SetupStatusResponse,
 } from '../shared/types.ts';
-import type { QueryFilters, QueryResult, WorkerFacets } from '../workers/bankDecryptWorker.ts';
+import type {
+  AutoRowsQueryFilters,
+  AutoRowsQueryResult,
+  QueryFilters,
+  QueryResult,
+  WorkerDatasetMeta,
+  WorkerFacets,
+} from '../workers/bankDecryptWorker.ts';
 import {
   AES_KEY_BITS,
   AES_KEY_BYTES,
@@ -56,7 +63,9 @@ class WorkerClient {
           ok: boolean;
           error?: string;
           facets?: WorkerFacets;
+          datasetMeta?: WorkerDatasetMeta;
           result?: QueryResult;
+          autoResult?: AutoRowsQueryResult;
           exportData?: { rawPayload: unknown; questions: QuestionRecord[] };
         }>,
       ) => {
@@ -367,11 +376,33 @@ export class QuestionBankManager {
     const resp = await fetch('/api/access/request', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, passphrase }),
+      body: JSON.stringify({ mode: 'passphrase', userId, passphrase }),
     });
     const data = (await resp.json()) as AccessRequestResponse & { message?: string };
     if (!resp.ok) {
       throw new Error(data.message || 'Access denied.');
+    }
+    this.sessionToken = data.sessionToken;
+    this.sessionInfo = data.session;
+    this.sessionSyncedAtMs = Date.now();
+    return {
+      session: data.session,
+      syncedAtClientMs: this.sessionSyncedAtMs,
+    };
+  }
+
+  async requestHostedBankSession(userId: string = 'question-bank'): Promise<{
+    session: SessionInfo;
+    syncedAtClientMs: number;
+  }> {
+    const resp = await fetch('/api/access/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'server-auto', userId }),
+    });
+    const data = (await resp.json()) as AccessRequestResponse & { message?: string };
+    if (!resp.ok) {
+      throw new Error(data.message || 'Unable to authorize automatic server key session.');
     }
     this.sessionToken = data.sessionToken;
     this.sessionInfo = data.session;
@@ -435,6 +466,7 @@ export class QuestionBankManager {
 
   async authorizeAndDecryptBank(cachedRecord: CachedBankRecord): Promise<{
     facets: WorkerFacets;
+    datasetMeta: WorkerDatasetMeta;
     session: SessionInfo;
     syncedAtClientMs: number;
   }> {
@@ -473,7 +505,10 @@ export class QuestionBankManager {
     this.decryptionKey = await unwrapBankDecryptionKey(ecdh.privateKey, data);
 
     // 4. Decrypt, decompress, verify SHA-256, and index inside Web Worker
-    const workerResp = await this.workerClient.call<{ facets: WorkerFacets }>({
+    const workerResp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
       type: 'DECRYPT_AND_LOAD',
       key: this.decryptionKey,
       manifest: cachedRecord.manifest,
@@ -482,6 +517,7 @@ export class QuestionBankManager {
 
     return {
       facets: workerResp.facets,
+      datasetMeta: workerResp.datasetMeta,
       session: data.session,
       syncedAtClientMs: this.sessionSyncedAtMs,
     };
@@ -493,7 +529,7 @@ export class QuestionBankManager {
     masterKeyB64: string;
     keyring?: Record<string, string>;
     sourceUrlForCache?: string;
-  }): Promise<{ facets: WorkerFacets; cachedRecord: CachedBankRecord }> {
+  }): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta; cachedRecord: CachedBankRecord }> {
     const { manifest, ciphertextBuffer, masterKeyB64, keyring = {}, sourceUrlForCache } = params;
     if (!manifest || !manifest.bankVersion || !manifest.ivB64 || !manifest.ciphertextSha256) {
       throw new Error('Manifest is missing required encryption metadata.');
@@ -559,7 +595,10 @@ export class QuestionBankManager {
           downloadedAt: Date.now(),
         };
 
-    const workerResp = await this.workerClient.call<{ facets: WorkerFacets }>({
+    const workerResp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
       type: 'DECRYPT_AND_LOAD',
       key: importedKey,
       manifest,
@@ -571,23 +610,100 @@ export class QuestionBankManager {
     this.decryptionKey = importedKey;
     this.directMasterKeyB64 = resolvedKeyB64;
 
-    return { facets: workerResp.facets, cachedRecord: record };
+    return {
+      facets: workerResp.facets,
+      datasetMeta: workerResp.datasetMeta,
+      cachedRecord: record,
+    };
   }
 
-  async upsertQuestion(question: QuestionRecord): Promise<WorkerFacets> {
-    const resp = await this.workerClient.call<{ facets: WorkerFacets }>({
+  async queryAutoRows(filters: AutoRowsQueryFilters): Promise<AutoRowsQueryResult> {
+    const resp = await this.workerClient.call<{ autoResult: AutoRowsQueryResult }>({
+      type: 'QUERY_AUTO_ROWS',
+      filters,
+    });
+    return resp.autoResult;
+  }
+
+  async updateAutoCell(
+    rowIndex: number,
+    col: string,
+    nextValue: unknown,
+  ): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
+      type: 'UPDATE_AUTO_CELL',
+      rowIndex,
+      col,
+      nextValue,
+    });
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
+  }
+
+  async addAutoRow(): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
+      type: 'ADD_AUTO_ROW',
+    });
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
+  }
+
+  async addAutoColumn(
+    columnName: string,
+  ): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
+      type: 'ADD_AUTO_COLUMN',
+      columnName,
+    });
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
+  }
+
+  async deleteAutoRow(
+    rowIndex: number,
+  ): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
+      type: 'DELETE_AUTO_ROW',
+      rowIndex,
+    });
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
+  }
+
+  async upsertQuestion(question: QuestionRecord): Promise<{
+    facets: WorkerFacets;
+    datasetMeta?: WorkerDatasetMeta;
+  }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta?: WorkerDatasetMeta;
+    }>({
       type: 'UPSERT_QUESTION',
       question,
     });
-    return resp.facets;
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
   }
 
-  async deleteQuestion(id: string | number): Promise<WorkerFacets> {
-    const resp = await this.workerClient.call<{ facets: WorkerFacets }>({
+  async deleteQuestion(id: string | number): Promise<{
+    facets: WorkerFacets;
+    datasetMeta?: WorkerDatasetMeta;
+  }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta?: WorkerDatasetMeta;
+    }>({
       type: 'DELETE_QUESTION',
       id,
     });
-    return resp.facets;
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
   }
 
   getDirectMasterKeyInMemory(): string | null {

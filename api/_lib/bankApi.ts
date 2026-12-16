@@ -222,6 +222,15 @@ export async function authenticateBankApiRequest(
     if (!sessionAuth.ok) {
       return sessionAuth;
     }
+    if (sessionAuth.payload.credentialId === 'server-hosted-bank') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'PASSPHRASE_SESSION_REQUIRED',
+        message:
+          'Bank REST API endpoints require passphrase authentication (X-Vault-Passphrase or a passphrase Bearer session).',
+      };
+    }
     return {
       ok: true,
       authMode: 'session',

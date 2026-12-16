@@ -67,13 +67,13 @@ export function SafeSvgViewer({ svg, image, alt }: SafeSvgViewerProps) {
   }
 
   return (
-    <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+    <div className="mt-4 db-sunken p-3 bg-white">
       {svgBlobUrl && (
         <img
           src={svgBlobUrl}
           alt={alt}
           referrerPolicy="no-referrer"
-          className="max-h-56 w-auto max-w-full rounded object-contain"
+          className="max-h-56 w-auto max-w-full object-contain"
         />
       )}
       {safeImage && (
@@ -81,7 +81,7 @@ export function SafeSvgViewer({ svg, image, alt }: SafeSvgViewerProps) {
           src={safeImage}
           alt={alt}
           referrerPolicy="no-referrer"
-          className="mt-2 max-h-64 w-auto max-w-full rounded object-contain"
+          className="mt-2 max-h-64 w-auto max-w-full object-contain"
         />
       )}
     </div>

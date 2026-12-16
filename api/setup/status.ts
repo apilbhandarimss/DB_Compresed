@@ -25,8 +25,25 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (req.method === 'GET') {
     const passphraseConfigured = await isPassphraseConfigured();
     const masterKeyConfigured = isMasterKeyConfigured();
+    const autoUnlockAvailable =
+      masterKeyConfigured && process.env.DISABLE_AUTO_QUESTION_BANK !== '1';
+
+    const multiFallback = (() => {
+      const raw = process.env.GITHUB_DATABASES_JSON?.trim();
+      if (!raw) return '';
+      try {
+        const parsed = JSON.parse(raw) as Array<{ githubUrl?: string }> | Record<string, string>;
+        if (Array.isArray(parsed)) return parsed[0]?.githubUrl || '';
+        if (parsed && typeof parsed === 'object') return Object.values(parsed)[0] || '';
+      } catch {
+        return '';
+      }
+      return '';
+    })();
+
     const rawSourceUrl =
       process.env.GITHUB_BANK_URL?.trim() ||
+      multiFallback ||
       process.env.VITE_GITHUB_BANK_BASE_URL?.trim() ||
       (process.env.VERCEL !== '1' ? '/demo-bank' : '');
     const defaultSourceUrl = rawSourceUrl
@@ -36,6 +53,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const response: SetupStatusResponse = {
       passphraseConfigured,
       masterKeyConfigured,
+      autoUnlockAvailable,
       requiresFirstRunSetup: !passphraseConfigured,
       storageMode: sessionStore.getMode(),
       defaultSourceUrl,

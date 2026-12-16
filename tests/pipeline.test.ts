@@ -4,8 +4,10 @@ import test from 'node:test';
 import zlib from 'node:zlib';
 import accessRequestHandler from '../api/access/request.ts';
 import adminRevokeHandler from '../api/admin/revoke.ts';
+import bankQuestionsHandler from '../api/_routes/bank/questions.ts';
 import keyAuthorizeHandler from '../api/key/authorize.ts';
 import pipelineConfigHandler from '../api/pipeline/config.ts';
+import setupStatusHandler from '../api/setup/status.ts';
 import sessionRenewHandler from '../api/_routes/session/renew.ts';
 import sessionValidateHandler from '../api/_routes/session/validate.ts';
 import {
@@ -330,5 +332,88 @@ test('Pipeline config endpoint exposes GitHub database link without secrets and 
     compression: 'gzip',
   });
   assert.ok(compressed.manifest.ciphertextBytes < compressed.manifest.plaintextBytes * 0.5);
+});
+
+test('Automatic Question Bank server-key unlock works without passphrase and stays isolated from /api/bank/* REST endpoints', async () => {
+  sessionStore.resetMemoryForTests();
+  const prevPassHashes = process.env.ACCESS_PASSPHRASE_HASHES;
+  const prevVaultPass = process.env.VAULT_PASSPHRASE;
+  delete process.env.ACCESS_PASSPHRASE_HASHES;
+  delete process.env.VAULT_PASSPHRASE;
+
+  try {
+    const masterKey = crypto.randomBytes(32);
+    process.env.BANK_MASTER_KEY_B64 = masterKey.toString('base64');
+    process.env.SESSION_SIGNING_SECRET = crypto.randomBytes(32).toString('base64');
+    process.env.ADMIN_API_SECRET = 'auto-test-admin-secret';
+
+    // 1. Setup status reports autoUnlockAvailable without requiring passphrase setup
+    const statusCall = mockApiCall('GET');
+    await setupStatusHandler(statusCall.req, statusCall.res);
+    assert.equal(statusCall.result().statusCode, 200);
+    const statusBody = statusCall.result().jsonBody as {
+      masterKeyConfigured: boolean;
+      autoUnlockAvailable: boolean;
+      passphraseConfigured: boolean;
+    };
+    assert.equal(statusBody.masterKeyConfigured, true);
+    assert.equal(statusBody.autoUnlockAvailable, true);
+    assert.equal(statusBody.passphraseConfigured, false);
+    assert.equal(JSON.stringify(statusBody).includes(process.env.BANK_MASTER_KEY_B64), false);
+
+    // 2. Auto-session issued without passphrase
+    const autoCall = mockApiCall('POST', {}, { mode: 'server-auto' });
+    await accessRequestHandler(autoCall.req, autoCall.res);
+    assert.equal(autoCall.result().statusCode, 200);
+    const { sessionToken, session } = autoCall.result().jsonBody as {
+      sessionToken: string;
+      session: { userId: string; sessionId: string };
+    };
+    assert.equal(session.userId, 'question-bank');
+
+    // 3. ECDH key wrap delivers decryption key cleanly without exposing raw master key
+    const clientPair = await subtle.generateKey(
+      { name: 'ECDH', namedCurve: ECDH_CURVE },
+      false,
+      ['deriveBits'],
+    );
+    const clientPubJwk = await subtle.exportKey('jwk', clientPair.publicKey);
+    const keyCall = mockApiCall(
+      'POST',
+      { authorization: `Bearer ${sessionToken}` },
+      { bankVersion: '2026.12.16-auto', clientPublicKeyJwk: clientPubJwk },
+    );
+    await keyAuthorizeHandler(keyCall.req, keyCall.res);
+    assert.equal(keyCall.result().statusCode, 200);
+    const keyBodyStr = JSON.stringify(keyCall.result().jsonBody);
+    assert.equal(keyBodyStr.includes(process.env.BANK_MASTER_KEY_B64), false);
+
+    // 4. Server-auto session cannot call passphrase-protected /api/bank/questions endpoint
+    const bankApiCall = mockApiCall('GET', { authorization: `Bearer ${sessionToken}` });
+    await bankQuestionsHandler(bankApiCall.req, bankApiCall.res);
+    assert.equal(bankApiCall.result().statusCode, 403);
+    assert.equal(
+      (bankApiCall.result().jsonBody as { error?: string }).error,
+      'PASSPHRASE_SESSION_REQUIRED',
+    );
+
+    // 5. Admin revocation still terminates server-auto sessions immediately
+    const revokeCall = mockApiCall(
+      'POST',
+      { authorization: 'Bearer auto-test-admin-secret' },
+      { sessionId: session.sessionId },
+    );
+    await adminRevokeHandler(revokeCall.req, revokeCall.res);
+    assert.equal(revokeCall.result().statusCode, 200);
+
+    const validateAfterRevoke = mockApiCall('POST', { authorization: `Bearer ${sessionToken}` });
+    await sessionValidateHandler(validateAfterRevoke.req, validateAfterRevoke.res);
+    assert.equal(validateAfterRevoke.result().statusCode, 403);
+  } finally {
+    if (prevPassHashes !== undefined) process.env.ACCESS_PASSPHRASE_HASHES = prevPassHashes;
+    else delete process.env.ACCESS_PASSPHRASE_HASHES;
+    if (prevVaultPass !== undefined) process.env.VAULT_PASSPHRASE = prevVaultPass;
+    else delete process.env.VAULT_PASSPHRASE;
+  }
 });
 

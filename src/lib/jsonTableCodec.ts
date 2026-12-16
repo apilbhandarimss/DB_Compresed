@@ -67,9 +67,12 @@ export function parseJsonTable(jsonText: string): ParsedJsonTable {
       }
     }
 
-    // Any first array property inside a JSON object
+    // Any first array-of-objects property inside a JSON object
     for (const [k, v] of Object.entries(obj)) {
-      if (Array.isArray(v)) {
+      if (
+        Array.isArray(v) &&
+        (v.length === 0 || (typeof v[0] === 'object' && v[0] !== null && !Array.isArray(v[0])))
+      ) {
         const meta: Record<string, unknown> = {};
         for (const [mk, mv] of Object.entries(obj)) {
           if (mk !== k) meta[mk] = mv;
