@@ -15,8 +15,8 @@ import {
   Plus,
   Search,
   ShieldCheck,
-  Sparkles,
   Table2,
+  Terminal,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -99,6 +99,7 @@ interface HostedBankEncPanelProps {
   onOpenSaveEncryptedModal: () => void;
   onExtractUnlockedToGitDb: () => Promise<void>;
   onDatasetMutatedFromAutoTable: (facets: WorkerFacets, meta: WorkerDatasetMeta, notice: string) => void;
+  onOpenSqlConsole?: () => void;
 }
 
 type UnlockedViewMode = 'auto-table' | 'questions-cards' | 'questions-table';
@@ -153,6 +154,7 @@ export function HostedBankEncPanel({
   onOpenSaveEncryptedModal,
   onExtractUnlockedToGitDb,
   onDatasetMutatedFromAutoTable,
+  onOpenSqlConsole,
 }: HostedBankEncPanelProps) {
   // Always land on Auto-Detected Data Table first when unlocked, then let user click "Load Questions" if detected
   const [unlockedView, setUnlockedView] = useState<UnlockedViewMode>('auto-table');
@@ -489,7 +491,7 @@ export function HostedBankEncPanel({
                   : 'LOCKED'}
             </span>
             {dirtyEdits > 0 && (
-              <span className="bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#78350F]">
+              <span className="border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#000080]">
                 {dirtyEdits} unsaved edit{dirtyEdits === 1 ? '' : 's'}
               </span>
             )}
@@ -508,6 +510,16 @@ export function HostedBankEncPanel({
                   <Lock className="h-3 w-3" aria-hidden="true" />
                   Re-Encrypt &amp; Save
                 </button>
+                {onOpenSqlConsole && (
+                  <button
+                    type="button"
+                    onClick={onOpenSqlConsole}
+                    className="db-btn inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold text-[#000080] whitespace-nowrap"
+                  >
+                    <Terminal className="h-3 w-3" aria-hidden="true" />
+                    SQL Console
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void onExtractUnlockedToGitDb()}
@@ -553,12 +565,12 @@ export function HostedBankEncPanel({
           </div>
 
           {noticeMessage && (
-            <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
+            <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
               {noticeMessage}
             </div>
           )}
           {(errorMessage || localErr || lockError) && (
-            <div role="alert" className="border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
+            <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
               {localErr || lockError || errorMessage}
             </div>
           )}
@@ -746,7 +758,7 @@ export function HostedBankEncPanel({
                 )}
 
                 {activeManifestPreview ? (
-                  <div className="border border-[#000080] bg-[#EEF4FC] p-2.5 font-mono text-[11px] text-black space-y-1">
+                  <div className="db-sunken p-2.5 font-mono text-[11px] text-black space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-bold text-[#000080]">
                       <span>Manifest Inspected — Key Requirements</span>
                       <span>version: {activeManifestPreview.bankVersion}</span>
@@ -759,7 +771,7 @@ export function HostedBankEncPanel({
                     </div>
                   </div>
                 ) : (
-                  <div className="border border-[#808080] bg-[#FFFCE0] px-2.5 py-2 text-[11px] text-[#333333]">
+                  <div className="db-sunken px-2.5 py-2 text-[11px] text-[#333333]">
                     No autofetch: click <strong>Load manifest.json</strong> above to inspect version &amp; key requirements before fetching, or enter the Master Key for this encrypted file below.
                   </div>
                 )}
@@ -888,9 +900,9 @@ export function HostedBankEncPanel({
             </div>
 
             {datasetMeta?.questionDetected && unlockedView === 'auto-table' && (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border border-[#166534] bg-[#DCFCE7] px-3 py-2 text-[#14532D]">
+              <div className="db-group flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 text-black">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 shrink-0 text-[#166534]" aria-hidden="true" />
+                  <Database className="h-4 w-4 shrink-0 text-[#000080]" aria-hidden="true" />
                   <span>
                     <strong>Question Format Detected</strong> ({facets?.totalQuestions.toLocaleString() ?? datasetMeta.totalRows.toLocaleString()}{' '}
                     questions matching <code className="font-mono font-bold">question</code> /{' '}
@@ -1081,7 +1093,7 @@ export function HostedBankEncPanel({
                                           setEditingCell(null);
                                         }
                                       }}
-                                      className="w-full border border-[#000080] bg-[#FFFFE1] px-1.5 py-0.5 font-mono text-xs text-black focus:outline-none"
+                                      className="w-full border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-xs text-black focus:outline-none"
                                     />
                                   ) : (
                                     <div className="max-w-[280px] truncate" title={formatted}>

@@ -209,7 +209,7 @@ export function QuestionTableView({
                                 key={idx}
                                 className={`flex items-start gap-1.5 border px-1.5 py-0.5 leading-snug ${
                                   correct
-                                    ? 'border-[#14532D] bg-[#DCFCE7] font-semibold text-[#14532D]'
+                                    ? 'border-[#000080] bg-[#DCE8FA] font-semibold text-black'
                                     : 'border-transparent text-black'
                                 }`}
                               >
@@ -221,7 +221,7 @@ export function QuestionTableView({
                                 </span>
                                 {correct && (
                                   <Check
-                                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#14532D]"
+                                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#000080]"
                                     aria-hidden="true"
                                   />
                                 )}
@@ -253,7 +253,7 @@ export function QuestionTableView({
                               type="button"
                               onClick={() => onDelete(item)}
                               title="Delete question"
-                              className="db-btn inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-[#991B1B]"
+                              className="db-btn inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-[#800000]"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                             </button>
@@ -290,7 +290,7 @@ export function QuestionTableView({
                             <div className="mb-1 text-[11px] font-bold uppercase text-black">
                               Record JSON Preview
                             </div>
-                            <pre className="db-sunken max-h-48 overflow-auto bg-[#0B1020] p-3 font-mono text-[11px] leading-relaxed text-[#E2E8F0]">
+                            <pre className="db-sunken max-h-48 overflow-auto bg-white p-3 font-mono text-[11px] leading-relaxed text-black">
                               {JSON.stringify(
                                 {
                                   id: item.id,

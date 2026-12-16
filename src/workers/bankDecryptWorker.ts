@@ -138,6 +138,11 @@ type WorkerInboundMessage =
       requestId: number;
     }
   | {
+      type: 'REPLACE_RAW_PAYLOAD';
+      requestId: number;
+      rawPayload: unknown;
+    }
+  | {
       type: 'LOCK';
       requestId: number;
     };
@@ -568,6 +573,22 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           rawPayload: inMemoryRawPayload,
           questions: inMemoryQuestions,
         },
+      });
+      return;
+    }
+
+    if (msg.type === 'REPLACE_RAW_PAYLOAD') {
+      if (inMemoryRawPayload === null && inMemoryQuestions.length === 0) {
+        throw new Error('Encrypted database is locked. Unlock first to update.');
+      }
+      inMemoryRawPayload = msg.rawPayload;
+      inMemoryAnalysis = inspectAutoDataset(inMemoryRawPayload);
+      syncQuestionsFromRaw(inMemoryRawPayload, inMemoryAnalysis);
+      self.postMessage({
+        requestId: msg.requestId,
+        ok: true,
+        facets: inMemoryFacets,
+        datasetMeta: buildDatasetMeta(inMemoryAnalysis),
       });
       return;
     }

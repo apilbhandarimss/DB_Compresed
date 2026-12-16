@@ -114,11 +114,13 @@ export function SaveEncryptedBankModal({
         masterKeyB64,
         bankVersion,
         compression,
+        allowAnyPayload: true,
       });
       const verified = await verifyEncryptedBankRoundTrip({
         bundle: encrypted,
         masterKeyB64,
         expectedPlaintextText: jsonText,
+        allowAnyPayload: true,
       });
       setBundle(encrypted);
       setRoundTripVerify(verified);
@@ -287,25 +289,25 @@ export function SaveEncryptedBankModal({
           </form>
 
           {status && (
-            <div className="mt-3 border border-[#14532D] bg-[#DCFCE7] px-3 py-2 text-xs font-semibold text-[#14532D]">
+            <div className="db-sunken mt-3 border-[#000080] bg-white px-3 py-2 text-xs font-semibold text-[#000080]">
               {status}
             </div>
           )}
           {error && (
-            <div role="alert" className="mt-3 border border-[#991B1B] bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#7F1D1D]">
+            <div role="alert" className="db-sunken mt-3 border-[#800000] bg-white px-3 py-2 text-xs font-semibold text-[#800000]">
               {error}
             </div>
           )}
 
           {bundle && roundTripVerify && (
             <div className="mt-4 space-y-3 border-t border-[#808080] pt-4 text-xs">
-              <div className="border border-[#14532D] bg-[#DCFCE7] p-3 space-y-1">
-                <div className="flex items-center gap-1.5 font-bold text-[#14532D]">
+              <div className="db-sunken border-[#000080] bg-white p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-[#000080]">
                   <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                   Pre-Push Decrypt Verification Passed
                 </div>
-                <div className="font-mono text-[11px] text-[#14532D]">
-                  AES-256-GCM decrypt + SHA-256 ({roundTripVerify.plaintextSha256.slice(0, 14)}…) + AAD verified
+                <div className="font-mono text-[11px] text-black">
+                  AES-256-GCM decrypt + SHA-256 ({roundTripVerify.plaintextSha256.slice(0, 14)}...) + AAD verified
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">

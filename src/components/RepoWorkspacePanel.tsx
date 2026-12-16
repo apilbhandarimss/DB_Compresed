@@ -410,13 +410,13 @@ export function RepoWorkspacePanel({
             </button>
 
             {!authStatus?.oauthConfigured && authStatus?.callbackUrl && (
-              <div className="border border-[#B45309] bg-[#FEF3C7] p-2.5 text-xs text-[#78350F]">
-                <div className="font-bold">GitHub OAuth Setup Needed</div>
+              <div className="db-sunken p-2.5 text-xs text-black">
+                <div className="font-bold text-[#000080]">GitHub OAuth Setup Needed</div>
                 <p className="mt-1 leading-relaxed">
                   Set <code className="font-mono">GITHUB_CLIENT_ID</code> and{' '}
                   <code className="font-mono">GITHUB_CLIENT_SECRET</code> in Settings, with callback:
                 </p>
-                <code className="mt-1 block break-all border border-[#D97706] bg-white px-2 py-1 font-mono text-[11px] text-black select-all">
+                <code className="mt-1 block break-all border border-[#808080] bg-[#F4F3EE] px-2 py-1 font-mono text-[11px] text-black select-all">
                   {`${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
                 </code>
               </div>
@@ -435,7 +435,7 @@ export function RepoWorkspacePanel({
         )}
 
         {oauthError && (
-          <div role="alert" className="mt-2.5 border border-[#800000] bg-[#FEE2E2] px-2.5 py-2 text-xs text-[#800000]">
+          <div role="alert" className="db-sunken mt-2.5 border-[#800000] bg-white px-2.5 py-2 text-xs text-[#800000]">
             {oauthError}
           </div>
         )}

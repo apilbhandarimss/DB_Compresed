@@ -19,9 +19,18 @@ import { GitTableEditor, type ActiveTableFile } from './GitTableEditor.tsx';
 import { HostedBankEncPanel } from './HostedBankEncPanel.tsx';
 import { LegacyBankExtractorPanel } from './LegacyBankExtractorPanel.tsx';
 import { RepoWorkspacePanel } from './RepoWorkspacePanel.tsx';
-import { SqlConsoleView } from './SqlConsoleView.tsx';
-import type { QuestionRecord } from '../shared/types.ts';
+import {
+  SQL_ALL_TABLES_TARGET,
+  SQL_EXTERNAL_ENC_TARGET,
+  SQL_HOSTED_ENC_TARGET,
+  SQL_LOCAL_ENC_TARGET,
+  SqlConsoleView,
+  type DecryptedEncSqlEntry,
+  type SqlTargetOption,
+} from './SqlConsoleView.tsx';
+import type { BankCompression, BankManifest, QuestionRecord } from '../shared/types.ts';
 import type { ComponentProps } from 'react';
+import { normalizeSourceBaseUrl } from '../lib/bankManager.ts';
 import { parseCsvTable, serializeCsvTable } from '../lib/csvCodec.ts';
 import {
   createInitialSandboxState,
@@ -38,6 +47,19 @@ import {
   serializeJsonTable,
   type JsonWrapperKind,
 } from '../lib/jsonTableCodec.ts';
+import {
+  base64ToUint8Array,
+  decryptLegacyEncryptedBank,
+  encryptBankClientSide,
+  verifyEncryptedBankRoundTrip,
+} from '../lib/legacyBankExtractor.ts';
+import {
+  applySqlTableToRawPayload,
+  pickPairedManifestPath,
+  rawPayloadToSqlTable,
+  sanitizeSqlTableName,
+  type SqlDatasetBinding,
+} from '../lib/sqlDatasetCodec.ts';
 import {
   executeSqlBatch,
   type SqlExecutionResult,
@@ -68,6 +90,7 @@ interface GitDatabaseWorkspaceProps {
     questions: QuestionRecord[];
     bankVersion?: string;
   }>;
+  onReplaceUnlockedPayload?: (nextRawPayload: unknown) => Promise<void>;
   pendingStageRequest?: GitDbStageRequest | null;
   onConsumePendingStage?: () => void;
 }
@@ -91,6 +114,7 @@ export function GitDatabaseWorkspace({
   bankUnlocked = false,
   hostedBank,
   onExtractUnlockedBank,
+  onReplaceUnlockedPayload,
   pendingStageRequest = null,
   onConsumePendingStage,
 }: GitDatabaseWorkspaceProps) {
@@ -115,6 +139,13 @@ export function GitDatabaseWorkspace({
   const [activeFilePath, setActiveFilePath] = useState<string | null>('tables/users.json');
   const [loadingFile, setLoadingFile] = useState(false);
   const [committing, setCommitting] = useState(false);
+
+  const [sqlTargetPath, setSqlTargetPath] = useState<string>(SQL_ALL_TABLES_TARGET);
+  const [loadingSqlTargetFile, setLoadingSqlTargetFile] = useState(false);
+  const [hostedUnlockedPayload, setHostedUnlockedPayload] = useState<unknown>(null);
+  const [decryptedEncMap, setDecryptedEncMap] = useState<
+    Record<string, { entry: DecryptedEncSqlEntry; binding: SqlDatasetBinding }>
+  >({});
 
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -265,6 +296,32 @@ export function GitDatabaseWorkspace({
       cancelled = true;
     };
   }, [subTab, mode, selectedRepo, activeBranch, repoFiles, fileContents, stagedChanges]);
+
+  // Sync unlocked hosted encrypted bank payload for SQL Console whenever unlocked or mutated
+  useEffect(() => {
+    if (!bankUnlocked || !onExtractUnlockedBank) {
+      setHostedUnlockedPayload(null);
+      return;
+    }
+    let cancelled = false;
+    onExtractUnlockedBank()
+      .then((res) => {
+        if (!cancelled) {
+          setHostedUnlockedPayload(res.rawPayload ?? res.questions);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHostedUnlockedPayload(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bankUnlocked,
+    onExtractUnlockedBank,
+    hostedBank?.dirtyEdits,
+    hostedBank?.cachedManifest?.bankVersion,
+  ]);
 
   async function handleSelectFile(path: string) {
     setBannerError(null);
@@ -441,6 +498,7 @@ export function GitDatabaseWorkspace({
 
   const sqlTableBundle = useMemo(() => {
     const wrappers = new Map<string, JsonWrapperKind>();
+    const datasetBindings = new Map<string, SqlDatasetBinding>();
     const tables: SqlTableState[] = [];
 
     const allPaths = new Set<string>([
@@ -473,7 +531,24 @@ export function GitDatabaseWorkspace({
         }
       } else if (fmt === 'json') {
         try {
+          const parsedJson = JSON.parse(raw) as unknown;
           const parsed = parseJsonTable(raw);
+          if (
+            parsed.wrapper.mode === 'object' &&
+            parsedJson &&
+            typeof parsedJson === 'object' &&
+            !Array.isArray(parsedJson)
+          ) {
+            const converted = rawPayloadToSqlTable(parsedJson, tableNameFromPath(path), path);
+            if (
+              converted.binding.analysis.shape.kind === 'grouped-map' ||
+              converted.binding.analysis.shape.kind === 'nested-map'
+            ) {
+              datasetBindings.set(path, converted.binding);
+              tables.push(converted.table);
+              continue;
+            }
+          }
           wrappers.set(path, parsed.wrapper);
           tables.push({
             name: tableNameFromPath(path),
@@ -488,8 +563,506 @@ export function GitDatabaseWorkspace({
       }
     }
 
-    return { tables, wrappers };
-  }, [repoFiles, fileContents, stagedChanges]);
+    if (bankUnlocked && hostedUnlockedPayload !== null && hostedUnlockedPayload !== undefined) {
+      const hostedConverted = rawPayloadToSqlTable(
+        hostedUnlockedPayload,
+        'hosted_bank',
+        HOSTED_BANK_VIRTUAL_PATH,
+      );
+      datasetBindings.set(HOSTED_BANK_VIRTUAL_PATH, hostedConverted.binding);
+      tables.push(hostedConverted.table);
+    }
+
+    for (const [encTargetPath, item] of Object.entries(decryptedEncMap)) {
+      datasetBindings.set(encTargetPath, item.binding);
+      tables.push({
+        name: item.entry.tableName,
+        path: encTargetPath,
+        format: 'json',
+        columns: item.entry.columns,
+        rows: rawPayloadToSqlTable(item.entry.rawPayload, item.entry.tableName, encTargetPath).table.rows,
+      });
+    }
+
+    return { tables, wrappers, datasetBindings };
+  }, [
+    repoFiles,
+    fileContents,
+    stagedChanges,
+    bankUnlocked,
+    hostedUnlockedPayload,
+    decryptedEncMap,
+  ]);
+
+  const sqlTargetOptions = useMemo<SqlTargetOption[]>(() => {
+    const opts: SqlTargetOption[] = [];
+
+    if (hostedBank) {
+      const hostedTable = sqlTableBundle.tables.find((t) => t.path === HOSTED_BANK_VIRTUAL_PATH);
+      opts.push({
+        path: SQL_HOSTED_ENC_TARGET,
+        label: bankUnlocked
+          ? `Hosted Encrypted File (.enc) [UNLOCKED · hosted_bank · ${hostedTable?.rows.length ?? 0} rows]`
+          : 'Hosted Encrypted File (.enc) [LOCKED — Master Key Required]',
+        kind: 'hosted-enc',
+        tableName: 'hosted_bank',
+        unlocked: bankUnlocked,
+        rowCount: hostedTable?.rows.length,
+        dirtyCount: hostedBank.dirtyEdits,
+      });
+    }
+
+    const encFiles = repoFiles.filter((f) => f.format === 'enc');
+    for (const f of encFiles) {
+      const dec = decryptedEncMap[f.path]?.entry;
+      opts.push({
+        path: f.path,
+        label: dec
+          ? `${f.path} [UNLOCKED · ${dec.tableName} · ${dec.rowCount} rows]`
+          : `${f.path} [LOCKED .enc — Master Key]`,
+        kind: 'repo-enc',
+        tableName: dec?.tableName || sanitizeSqlTableName(f.path),
+        unlocked: Boolean(dec),
+        rowCount: dec?.rowCount,
+        dirtyCount: dec?.dirtyCount,
+      });
+    }
+
+    const extDec = decryptedEncMap[SQL_EXTERNAL_ENC_TARGET]?.entry;
+    opts.push({
+      path: SQL_EXTERNAL_ENC_TARGET,
+      label: extDec
+        ? `External URL (.enc) [UNLOCKED · ${extDec.tableName} · ${extDec.rowCount} rows]`
+        : 'External URL (.enc + manifest.json)',
+      kind: 'external-enc',
+      tableName: extDec?.tableName || 'external_bank',
+      unlocked: Boolean(extDec),
+      rowCount: extDec?.rowCount,
+      dirtyCount: extDec?.dirtyCount,
+    });
+
+    const localDec = decryptedEncMap[SQL_LOCAL_ENC_TARGET]?.entry;
+    opts.push({
+      path: SQL_LOCAL_ENC_TARGET,
+      label: localDec
+        ? `Local .enc File [UNLOCKED · ${localDec.tableName} · ${localDec.rowCount} rows]`
+        : 'Local .enc File Upload (40 MB+)',
+      kind: 'local-enc',
+      tableName: localDec?.tableName || 'local_bank',
+      unlocked: Boolean(localDec),
+      rowCount: localDec?.rowCount,
+      dirtyCount: localDec?.dirtyCount,
+    });
+
+    const plainPaths = new Set<string>([
+      ...repoFiles.filter((f) => f.format === 'json' || f.format === 'csv').map((f) => f.path),
+      ...Object.keys(stagedChanges).filter((p) => {
+        const fmt = inferFormat(p);
+        return (fmt === 'json' || fmt === 'csv') && stagedChanges[p].action === 'upsert';
+      }),
+    ]);
+
+    for (const p of Array.from(plainPaths).sort()) {
+      if (stagedChanges[p]?.action === 'delete') continue;
+      const fmt = inferFormat(p) as 'json' | 'csv';
+      const tbl = sqlTableBundle.tables.find((t) => t.path === p);
+      opts.push({
+        path: p,
+        label: tbl ? `${p} (${tbl.name} · ${tbl.rows.length} rows)` : `${p} (click to load)`,
+        kind: fmt,
+        tableName: tbl?.name || tableNameFromPath(p),
+        rowCount: tbl?.rows.length,
+      });
+    }
+
+    opts.push({
+      path: SQL_ALL_TABLES_TARGET,
+      label: `All Loaded Tables (${sqlTableBundle.tables.length} tables)`,
+      kind: 'all',
+    });
+
+    return opts;
+  }, [hostedBank, bankUnlocked, repoFiles, stagedChanges, sqlTableBundle.tables, decryptedEncMap]);
+
+  async function handleSelectSqlTargetPath(nextPath: string) {
+    setSqlTargetPath(nextPath);
+    if (
+      nextPath === SQL_ALL_TABLES_TARGET ||
+      nextPath === SQL_HOSTED_ENC_TARGET ||
+      nextPath === SQL_EXTERNAL_ENC_TARGET ||
+      nextPath === SQL_LOCAL_ENC_TARGET ||
+      inferFormat(nextPath) === 'enc'
+    ) {
+      return;
+    }
+    if (
+      mode === 'github' &&
+      selectedRepo &&
+      fileContents[nextPath] === undefined &&
+      stagedChanges[nextPath]?.content === undefined
+    ) {
+      setLoadingSqlTargetFile(true);
+      try {
+        const file = await githubClient.readFile(
+          selectedRepo.owner,
+          selectedRepo.repo,
+          activeBranch,
+          nextPath,
+        );
+        setFileContents((prev) => ({ ...prev, [file.path]: file.content }));
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : `Unable to load ${nextPath}.`);
+      } finally {
+        setLoadingSqlTargetFile(false);
+      }
+    }
+  }
+
+  async function handleDecryptEncForSql(params: {
+    targetPath: string;
+    sourceKind: 'repo' | 'url' | 'local';
+    manifestPath: string;
+    externalUrl: string;
+    localEncBytes: Uint8Array | null;
+    localManifestText: string;
+    masterKeyB64: string;
+    keyringJson: string;
+  }): Promise<DecryptedEncSqlEntry> {
+    const {
+      targetPath,
+      sourceKind,
+      manifestPath,
+      externalUrl,
+      localEncBytes,
+      localManifestText,
+      masterKeyB64,
+      keyringJson,
+    } = params;
+
+    let cipherBytes: Uint8Array | null = null;
+    let manifest: BankManifest | null = null;
+    let resolvedManifestPath = manifestPath;
+
+    if (sourceKind === 'local') {
+      if (!localEncBytes || !localManifestText.trim()) {
+        throw new Error('Select both your local .enc file and its paired manifest.json file.');
+      }
+      cipherBytes = localEncBytes;
+      manifest = JSON.parse(localManifestText) as BankManifest;
+      resolvedManifestPath = 'manifest.json';
+    } else if (sourceKind === 'url') {
+      const base = normalizeSourceBaseUrl(externalUrl);
+      const manifestResp = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
+      if (!manifestResp.ok) {
+        throw new Error(`Failed to fetch manifest.json (HTTP ${manifestResp.status}).`);
+      }
+      manifest = (await manifestResp.json()) as BankManifest;
+      const encName = manifest.encryptedFileName || 'bank.enc';
+      const encResp = await fetch(`${base}/${encName}`, { cache: 'no-store' });
+      if (!encResp.ok) {
+        throw new Error(`Failed to fetch ${encName} (HTTP ${encResp.status}).`);
+      }
+      cipherBytes = new Uint8Array(await encResp.arrayBuffer());
+      resolvedManifestPath = 'manifest.json';
+    } else {
+      const stagedEnc = stagedChanges[targetPath];
+      const stagedManifest = stagedChanges[manifestPath];
+      let manifestText: string | null = stagedManifest?.content ?? fileContents[manifestPath] ?? null;
+
+      if (stagedEnc?.content) {
+        cipherBytes =
+          stagedEnc.encoding === 'base64'
+            ? base64ToUint8Array(stagedEnc.content)
+            : new TextEncoder().encode(stagedEnc.content);
+      } else if (fileContents[targetPath]) {
+        cipherBytes = base64ToUint8Array(fileContents[targetPath]);
+      }
+
+      if (mode === 'github' && selectedRepo) {
+        const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
+        if (!manifestText) {
+          try {
+            const r = await fetch(`${rawBase}/${manifestPath}`, { cache: 'no-store' });
+            if (r.ok) manifestText = await r.text();
+          } catch {
+            // Fallback to GitHub API
+          }
+          if (!manifestText) {
+            const mf = await githubClient.readFile(
+              selectedRepo.owner,
+              selectedRepo.repo,
+              activeBranch,
+              manifestPath,
+              'utf8',
+            );
+            manifestText = mf.content;
+          }
+        }
+        if (!cipherBytes) {
+          try {
+            const r = await fetch(`${rawBase}/${targetPath}`, { cache: 'no-store' });
+            if (r.ok) cipherBytes = new Uint8Array(await r.arrayBuffer());
+          } catch {
+            // Fallback to GitHub API
+          }
+          if (!cipherBytes) {
+            const ef = await githubClient.readFile(
+              selectedRepo.owner,
+              selectedRepo.repo,
+              activeBranch,
+              targetPath,
+              'base64',
+            );
+            cipherBytes = base64ToUint8Array(ef.content);
+          }
+        }
+      }
+
+      if (!cipherBytes || !manifestText) {
+        throw new Error(`Could not load ${targetPath} and ${manifestPath}.`);
+      }
+      manifest = JSON.parse(manifestText) as BankManifest;
+    }
+
+    const keyring = keyringJson.trim()
+      ? (JSON.parse(keyringJson) as Record<string, string>)
+      : {};
+    if (!masterKeyB64.trim() && Object.keys(keyring).length === 0) {
+      throw new Error(`Master key required to decrypt ${targetPath} (v${manifest.bankVersion}).`);
+    }
+
+    const decrypted = await decryptLegacyEncryptedBank({
+      manifest,
+      ciphertextBuffer: cipherBytes,
+      masterKeyB64,
+      keyring,
+      allowAnyPayload: true,
+    });
+
+    const usedKey = keyring[manifest.bankVersion] || keyring.default || masterKeyB64.trim();
+    const baseName =
+      targetPath === SQL_EXTERNAL_ENC_TARGET
+        ? manifest.encryptedFileName || 'external_bank'
+        : targetPath === SQL_LOCAL_ENC_TARGET
+          ? manifest.encryptedFileName || 'local_bank'
+          : targetPath;
+    const converted = rawPayloadToSqlTable(decrypted.rawPayload, baseName, targetPath);
+
+    const entry: DecryptedEncSqlEntry = {
+      targetPath,
+      tableName: converted.table.name,
+      manifestPath: resolvedManifestPath,
+      manifest,
+      masterKeyB64: usedKey,
+      rawPayload: decrypted.rawPayload,
+      rowCount: converted.table.rows.length,
+      columns: converted.table.columns,
+      dirtyCount: 0,
+      nextVersion: `${manifest.bankVersion.replace(/-rev\d+$/, '')}-rev1`,
+      compression: manifest.compression,
+      reencryptedBundle: null,
+      roundTripVerify: null,
+    };
+
+    setDecryptedEncMap((prev) => ({
+      ...prev,
+      [targetPath]: { entry, binding: converted.binding },
+    }));
+
+    return entry;
+  }
+
+  function handleLockEncForSql(targetPath: string) {
+    setDecryptedEncMap((prev) => {
+      const next = { ...prev };
+      delete next[targetPath];
+      return next;
+    });
+    setBannerNotice(`Cleared decrypted ${targetPath} from SQL memory.`);
+  }
+
+  async function handleReencryptEncForSql(params: {
+    targetPath: string;
+    nextVersion: string;
+    compression: BankCompression;
+    masterKeyB64: string;
+  }) {
+    const item = decryptedEncMap[params.targetPath];
+    if (!item) throw new Error('Target encrypted file is not decrypted.');
+    const keyToUse = params.masterKeyB64.trim() || item.entry.masterKeyB64;
+    if (!keyToUse) throw new Error('Master key is required for re-encryption.');
+
+    const plaintextJsonText =
+      typeof item.entry.rawPayload === 'string'
+        ? item.entry.rawPayload
+        : JSON.stringify(item.entry.rawPayload);
+
+    const encName =
+      item.entry.manifest.encryptedFileName ||
+      params.targetPath.split('/').pop() ||
+      'bank.enc';
+
+    const bundle = await encryptBankClientSide({
+      plaintextJsonText,
+      masterKeyB64: keyToUse,
+      bankVersion: params.nextVersion.trim() || new Date().toISOString().slice(0, 10),
+      compression: params.compression,
+      encryptedFileName: encName,
+      allowAnyPayload: true,
+    });
+
+    const verify = await verifyEncryptedBankRoundTrip({
+      bundle,
+      masterKeyB64: keyToUse,
+      expectedPlaintextText: plaintextJsonText,
+      allowAnyPayload: true,
+    });
+
+    setDecryptedEncMap((prev) => {
+      const cur = prev[params.targetPath];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [params.targetPath]: {
+          ...cur,
+          entry: {
+            ...cur.entry,
+            masterKeyB64: keyToUse,
+            nextVersion: bundle.manifest.bankVersion,
+            compression: params.compression,
+            reencryptedBundle: bundle,
+            roundTripVerify: verify,
+          },
+        },
+      };
+    });
+  }
+
+  function handleStageEncForSql(targetPath: string) {
+    const item = decryptedEncMap[targetPath];
+    if (!item?.entry.reencryptedBundle || !item.entry.roundTripVerify) return;
+    const { reencryptedBundle, manifestPath } = item.entry;
+    if (reencryptedBundle.ciphertextBase64.length > 2_800_000) {
+      setBannerError(
+        `Encrypted file exceeds Vercel's 2.8 MB API commit limit. Use Download .enc + manifest.json and push with Git.`,
+      );
+      return;
+    }
+    handleStageManyFiles(
+      [
+        {
+          path: targetPath,
+          action: 'upsert',
+          content: reencryptedBundle.ciphertextBase64,
+          encoding: 'base64',
+        },
+        {
+          path: manifestPath,
+          action: 'upsert',
+          content: reencryptedBundle.manifestJsonText,
+          encoding: 'utf8',
+        },
+      ],
+      undefined,
+      `Verified decrypt & staged ${targetPath} + ${manifestPath} for Git commit.`,
+    );
+    setDecryptedEncMap((prev) => {
+      const cur = prev[targetPath];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [targetPath]: {
+          ...cur,
+          entry: { ...cur.entry, dirtyCount: 0 },
+        },
+      };
+    });
+  }
+
+  async function handlePushEncForSql(targetPath: string, commitMessage: string) {
+    if (mode !== 'github' || !selectedRepo) return;
+    const item = decryptedEncMap[targetPath];
+    if (!item?.entry.reencryptedBundle || !item.entry.roundTripVerify) {
+      throw new Error('Run Re-Encrypt & Test Decrypt before pushing to GitHub.');
+    }
+    const { reencryptedBundle, manifestPath } = item.entry;
+    if (reencryptedBundle.ciphertextBase64.length > 2_800_000) {
+      throw new Error(
+        `Encrypted file exceeds Vercel's 2.8 MB serverless commit limit. Download both files and push with Git.`,
+      );
+    }
+
+    const res = await githubClient.commitChanges({
+      owner: selectedRepo.owner,
+      repo: selectedRepo.repo,
+      branch: activeBranch,
+      message:
+        commitMessage.trim() ||
+        `vault(sql): update ${targetPath} (${reencryptedBundle.manifest.bankVersion})`,
+      changes: [
+        {
+          path: targetPath,
+          action: 'upsert',
+          content: reencryptedBundle.ciphertextBase64,
+          encoding: 'base64',
+        },
+        {
+          path: manifestPath,
+          action: 'upsert',
+          content: reencryptedBundle.manifestJsonText,
+          encoding: 'utf8',
+        },
+      ],
+    });
+
+    setStagedChanges({});
+    setDecryptedEncMap((prev) => {
+      const cur = prev[targetPath];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [targetPath]: {
+          ...cur,
+          entry: {
+            ...cur.entry,
+            manifest: reencryptedBundle.manifest,
+            dirtyCount: 0,
+          },
+        },
+      };
+    });
+    await loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch);
+    setBannerNotice(
+      `Decrypt-verified & pushed ${targetPath} + ${manifestPath} to ${selectedRepo.owner}/${selectedRepo.repo} (${res.commitSha.slice(0, 7)}).`,
+    );
+  }
+
+  function handleDownloadEncForSql(targetPath: string, which: 'enc' | 'manifest') {
+    const item = decryptedEncMap[targetPath];
+    if (!item?.entry.reencryptedBundle) return;
+    const { reencryptedBundle, manifestPath } = item.entry;
+    const filename =
+      which === 'enc'
+        ? reencryptedBundle.manifest.encryptedFileName ||
+          targetPath.split('/').pop() ||
+          'bank.enc'
+        : manifestPath.split('/').pop() || 'manifest.json';
+
+    const blob =
+      which === 'enc'
+        ? new Blob([new Uint8Array(reencryptedBundle.ciphertextBytes).buffer], {
+            type: 'application/octet-stream',
+          })
+        : new Blob([reencryptedBundle.manifestJsonText], {
+            type: 'application/json;charset=utf-8',
+          });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   function handleExecuteSql(sqlText: string): SqlExecutionResult[] {
     const { results, finalTables } = executeSqlBatch(sqlText, sqlTableBundle.tables);
@@ -505,6 +1078,50 @@ export function GitDatabaseWorkspace({
     for (const path of mutated) {
       const tbl = finalTables.get(path);
       if (!tbl) continue;
+
+      if (path === HOSTED_BANK_VIRTUAL_PATH) {
+        const binding = sqlTableBundle.datasetBindings.get(path);
+        if (binding) {
+          const nextRawPayload = applySqlTableToRawPayload(binding, tbl);
+          setHostedUnlockedPayload(nextRawPayload);
+          void onReplaceUnlockedPayload?.(nextRawPayload);
+        }
+        continue;
+      }
+
+      const encItem = decryptedEncMap[path];
+      if (encItem) {
+        const nextRawPayload = applySqlTableToRawPayload(encItem.binding, tbl);
+        const reconverted = rawPayloadToSqlTable(nextRawPayload, encItem.entry.tableName, path);
+        setDecryptedEncMap((prev) => {
+          const cur = prev[path];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [path]: {
+              binding: reconverted.binding,
+              entry: {
+                ...cur.entry,
+                rawPayload: nextRawPayload,
+                rowCount: reconverted.table.rows.length,
+                columns: reconverted.table.columns,
+                dirtyCount: cur.entry.dirtyCount + 1,
+                reencryptedBundle: null,
+                roundTripVerify: null,
+              },
+            },
+          };
+        });
+        continue;
+      }
+
+      const dsBinding = sqlTableBundle.datasetBindings.get(path);
+      if (dsBinding) {
+        const nextRawPayload = applySqlTableToRawPayload(dsBinding, tbl);
+        handleUpdateFileContent(path, `${JSON.stringify(nextRawPayload, null, 2)}\n`);
+        continue;
+      }
+
       const serialized =
         tbl.format === 'csv'
           ? serializeCsvTable(tbl.columns, tbl.rows)
@@ -513,6 +1130,14 @@ export function GitDatabaseWorkspace({
     }
 
     for (const path of dropped) {
+      if (
+        path === HOSTED_BANK_VIRTUAL_PATH ||
+        path === SQL_EXTERNAL_ENC_TARGET ||
+        path === SQL_LOCAL_ENC_TARGET ||
+        decryptedEncMap[path]
+      ) {
+        throw new Error(`DROP TABLE is disabled for encrypted container "${path}".`);
+      }
       handleDeleteFile(path);
     }
 
@@ -639,7 +1264,18 @@ export function GitDatabaseWorkspace({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('sql')}
+            onClick={() => {
+              if (
+                activeFilePath &&
+                (activeFilePath === HOSTED_BANK_VIRTUAL_PATH ||
+                  inferFormat(activeFilePath) === 'enc' ||
+                  inferFormat(activeFilePath) === 'json' ||
+                  inferFormat(activeFilePath) === 'csv')
+              ) {
+                void handleSelectSqlTargetPath(activeFilePath);
+              }
+              setSubTab('sql');
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
               subTab === 'sql' ? 'db-btn-primary' : 'db-btn'
             }`}
@@ -694,13 +1330,13 @@ export function GitDatabaseWorkspace({
       </div>
 
       {bannerNotice && (
-        <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
+        <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
           {bannerNotice}
         </div>
       )}
 
       {bannerError && (
-        <div role="alert" className="border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
+        <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
           {bannerError}
         </div>
       )}
@@ -901,9 +1537,9 @@ export function GitDatabaseWorkspace({
                     <span
                       className={`shrink-0 font-mono text-[10px] font-bold uppercase ${
                         activeFilePath === HOSTED_BANK_VIRTUAL_PATH
-                          ? 'text-[#DCE8FA]'
+                          ? 'text-white'
                           : hostedBank.phase === 'unlocked'
-                            ? 'text-[#14532D]'
+                            ? 'text-[#000080]'
                             : 'text-[#404040]'
                       }`}
                     >
@@ -944,8 +1580,8 @@ export function GitDatabaseWorkspace({
                           className={`shrink-0 font-mono text-[10px] uppercase ${
                             isDirty
                               ? isActive
-                                ? 'text-[#FDE68A] font-bold'
-                                : 'text-[#B45309] font-bold'
+                                ? 'text-white font-bold'
+                                : 'text-[#000080] font-bold'
                               : isActive
                                 ? 'text-[#DCE8FA]'
                                 : 'text-[#555555]'
@@ -971,7 +1607,13 @@ export function GitDatabaseWorkspace({
         <div className="min-w-0 space-y-4">
           {subTab === 'tables' &&
             (activeFilePath === HOSTED_BANK_VIRTUAL_PATH && hostedBank ? (
-              <HostedBankEncPanel {...hostedBank} />
+              <HostedBankEncPanel
+                {...hostedBank}
+                onOpenSqlConsole={() => {
+                  setSqlTargetPath(SQL_HOSTED_ENC_TARGET);
+                  setSubTab('sql');
+                }}
+              />
             ) : activeFilePath && inferFormat(activeFilePath) === 'enc' ? (
               <EncryptedEncEditor
                 encPath={activeFilePath}
@@ -992,6 +1634,34 @@ export function GitDatabaseWorkspace({
                   }
                   setBannerNotice(notice);
                 }}
+                onOpenSqlWithDecrypted={(data) => {
+                  const converted = rawPayloadToSqlTable(
+                    data.rawPayload,
+                    data.encPath,
+                    data.encPath,
+                  );
+                  const entry: DecryptedEncSqlEntry = {
+                    targetPath: data.encPath,
+                    tableName: converted.table.name,
+                    manifestPath: data.manifestPath,
+                    manifest: data.manifest,
+                    masterKeyB64: data.masterKeyB64,
+                    rawPayload: data.rawPayload,
+                    rowCount: converted.table.rows.length,
+                    columns: converted.table.columns,
+                    dirtyCount: 0,
+                    nextVersion: `${data.manifest.bankVersion.replace(/-rev\d+$/, '')}-rev1`,
+                    compression: data.manifest.compression,
+                    reencryptedBundle: null,
+                    roundTripVerify: null,
+                  };
+                  setDecryptedEncMap((prev) => ({
+                    ...prev,
+                    [data.encPath]: { entry, binding: converted.binding },
+                  }));
+                  setSqlTargetPath(data.encPath);
+                  setSubTab('sql');
+                }}
               />
             ) : (
               <GitTableEditor
@@ -1009,8 +1679,43 @@ export function GitDatabaseWorkspace({
           {subTab === 'sql' && (
             <SqlConsoleView
               tables={sqlTableBundle.tables}
+              targetPath={sqlTargetPath}
+              onChangeTargetPath={(nextPath) => void handleSelectSqlTargetPath(nextPath)}
+              targetOptions={sqlTargetOptions}
+              loadingTargetFile={loadingSqlTargetFile}
               stagedCount={stagedList.length}
               committing={committing}
+              mode={mode}
+              selectedRepo={selectedRepo}
+              activeBranch={activeBranch}
+              repoFiles={repoFiles}
+              fileContents={fileContents}
+              stagedChanges={stagedChanges}
+              decryptedEncMap={Object.fromEntries(
+                Object.entries(decryptedEncMap).map(([k, v]) => [k, v.entry]),
+              )}
+              hostedBankInfo={
+                hostedBank
+                  ? {
+                      setupStatus: hostedBank.setupStatus,
+                      unlocked: bankUnlocked,
+                      dirtyEdits: hostedBank.dirtyEdits,
+                      sourceUrl: hostedBank.sourceUrl,
+                      serverDatabases: hostedBank.serverDatabases,
+                      cachedManifest: hostedBank.cachedManifest,
+                      onUnlockPassphrase: hostedBank.onUnlockPassphrase,
+                      onDirectMasterKeyUnlock: hostedBank.onDirectMasterKeyUnlock,
+                      onOpenSaveEncryptedModal: hostedBank.onOpenSaveEncryptedModal,
+                      onLockSession: hostedBank.onLockSession,
+                    }
+                  : undefined
+              }
+              onDecryptEncTarget={handleDecryptEncForSql}
+              onLockEncTarget={handleLockEncForSql}
+              onReencryptEncTarget={handleReencryptEncForSql}
+              onStageEncTarget={handleStageEncForSql}
+              onPushEncTargetToGithub={handlePushEncForSql}
+              onDownloadEncTarget={handleDownloadEncForSql}
               onExecuteSql={handleExecuteSql}
               onSaveSqlFile={(path, sqlText) => {
                 const cleanPath = path.trim().endsWith('.sql') ? path.trim() : `${path.trim()}.sql`;

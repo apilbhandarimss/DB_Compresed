@@ -496,6 +496,29 @@ export default function App() {
     };
   }
 
+  async function handleReplaceUnlockedBankPayload(nextRawPayload: unknown) {
+    const res = await bankManager.replaceUnlockedRawPayload(nextRawPayload);
+    setFacets(res.facets);
+    setDatasetMeta(res.datasetMeta);
+    setDirtyQuestionEdits((c) => c + 1);
+    if (res.datasetMeta.questionDetected) {
+      const refreshed = await bankManager.queryQuestions({
+        search,
+        exam,
+        subject,
+        chapter,
+        difficulty,
+        language,
+        sortBy,
+        sortDir,
+        page,
+        pageSize,
+      });
+      setQueryResult(refreshed);
+    }
+    setNoticeMsg('Applied SQL changes to unlocked encrypted database in memory. Re-encrypt to save.');
+  }
+
   async function handleSendUnlockedToGitDb() {
     setErrorMsg(null);
     try {
@@ -713,6 +736,7 @@ export default function App() {
               serverDatabases={pipelineDatabases}
               bankUnlocked={phase === 'unlocked'}
               onExtractUnlockedBank={handleExtractUnlockedBank}
+              onReplaceUnlockedPayload={handleReplaceUnlockedBankPayload}
               pendingStageRequest={pendingGitStage}
               onConsumePendingStage={() => setPendingGitStage(null)}
               hostedBank={{
@@ -834,7 +858,7 @@ export default function App() {
                         </div>
                         <div className="flex justify-between gap-2">
                           <span className="font-semibold">Key Storage</span>
-                          <span className="font-bold text-[#14532D]">Memory Only</span>
+                          <span className="font-bold text-[#000080]">Memory Only</span>
                         </div>
                       </div>
 
@@ -863,7 +887,7 @@ export default function App() {
                       </div>
                       <div className="flex justify-between gap-2">
                         <span className="font-semibold">Key Storage</span>
-                        <span className="font-bold text-[#14532D]">Memory Only</span>
+                        <span className="font-bold text-[#000080]">Memory Only</span>
                       </div>
                       {activeGithubBankTarget && (
                         <div className="db-sunken truncate px-2 py-1 font-mono text-[11px] text-black">
@@ -915,7 +939,7 @@ export default function App() {
                     {(cachedRecord?.manifest || remoteManifest) && (
                       <div className="flex justify-between gap-2">
                         <span className="font-semibold">Compression</span>
-                        <span className="font-mono font-bold text-[#14532D] tabular-nums">
+                        <span className="font-mono font-bold text-[#000080] tabular-nums">
                           {(() => {
                             const m = cachedRecord?.manifest || remoteManifest!;
                             if (m.compression !== 'gzip' || !m.plaintextBytes) return m.compression;
@@ -952,7 +976,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handlePurgeCache}
-                      className="db-btn inline-flex flex-1 items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#991B1B] whitespace-nowrap"
+                      className="db-btn inline-flex flex-1 items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#800000] whitespace-nowrap"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       Clear
@@ -965,7 +989,7 @@ export default function App() {
             {/* Main Content Viewport */}
             <main className="min-w-0 space-y-4">
               {noticeMsg && (
-                <div className="border-2 border-[#000080] bg-[#DCE8FA] px-3.5 py-2 text-xs font-semibold text-[#000080]">
+                <div className="db-sunken border-[#000080] bg-white px-3.5 py-2 text-xs font-semibold text-[#000080]">
                   {noticeMsg}
                 </div>
               )}
@@ -973,7 +997,7 @@ export default function App() {
               {errorMsg && (
                 <div
                   role="alert"
-                  className="border-2 border-[#991B1B] bg-[#FEE2E2] px-3.5 py-2 text-xs font-semibold text-[#7F1D1D]"
+                  className="db-sunken border-[#800000] bg-white px-3.5 py-2 text-xs font-semibold text-[#800000]"
                 >
                   {errorMsg}
                 </div>
@@ -1180,7 +1204,7 @@ const { items, total } = db.query({ subject: 'Physics', difficulty: 'medium', li
                           >
                             {copiedSnippet ? (
                               <>
-                                <Check className="h-3.5 w-3.5 text-[#14532D]" aria-hidden="true" />
+                                <Check className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
                                 Copied
                               </>
                             ) : (
@@ -1192,7 +1216,7 @@ const { items, total } = db.query({ subject: 'Physics', difficulty: 'medium', li
                           </button>
                         </div>
 
-                        <pre className="db-sunken mt-2 overflow-x-auto bg-[#0B1020] p-3.5 text-xs leading-relaxed text-[#E2E8F0]">
+                        <pre className="db-sunken mt-2 overflow-x-auto bg-white p-3.5 text-xs leading-relaxed text-black">
 {`import { createVaultBankClient } from './vaultbankClient';
 
 const db = createVaultBankClient({
@@ -1263,7 +1287,7 @@ const { items, total } = db.query({ subject: 'Physics', difficulty: 'medium', li
                           <code className="font-mono font-bold">GITHUB_WRITE_TOKEN</code> on Vercel (or pass{' '}
                           <code className="font-mono font-bold">X-GitHub-Token</code>) so verified edits push automatically to GitHub.
                         </p>
-                        <pre className="db-sunken overflow-x-auto bg-[#0B1020] p-3.5 text-xs leading-relaxed text-[#E2E8F0]">
+                        <pre className="db-sunken overflow-x-auto bg-white p-3.5 text-xs leading-relaxed text-black">
 {`# 1. Search questions (paginated, fast even on 70k+ question .enc files)
 curl -H "X-Vault-Passphrase: YOUR_PASSPHRASE" \\
   "${typeof window !== 'undefined' ? window.location.origin : 'https://your-vault.vercel.app'}/api/bank/questions?search=Sets&page=1&pageSize=10"

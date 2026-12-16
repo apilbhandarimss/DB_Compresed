@@ -4,9 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns,
+  Database,
   Plus,
   Search,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -141,9 +141,9 @@ export function AutoDataTableView({
 
         {/* Conditional Question Format Detection Banner */}
         {analysis.questionDetection.detected && onLoadQuestions && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 border border-[#166534] bg-[#DCFCE7] px-3 py-2 text-[#14532D]">
+          <div className="db-group mt-2.5 flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 text-black">
             <div className="flex items-center gap-2 text-xs">
-              <Sparkles className="h-4 w-4 shrink-0 text-[#166534]" aria-hidden="true" />
+              <Database className="h-4 w-4 shrink-0 text-[#000080]" aria-hidden="true" />
               <span>
                 <strong>Question Format Detected</strong> ({analysis.totalRows.toLocaleString()}{' '}
                 record{analysis.totalRows === 1 ? '' : 's'} with{' '}
@@ -339,7 +339,7 @@ export function AutoDataTableView({
                                   setEditingCell(null);
                                 }
                               }}
-                              className="w-full border border-[#000080] bg-[#FFFFE1] px-1.5 py-0.5 font-mono text-xs text-black focus:outline-none"
+                              className="w-full border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-xs text-black focus:outline-none"
                             />
                           ) : (
                             <div className="max-w-[280px] truncate" title={formatted}>

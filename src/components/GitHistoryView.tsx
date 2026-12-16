@@ -77,8 +77,8 @@ export function GitHistoryView({
                         <span
                           className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                             change.action === 'delete'
-                              ? 'border-[#800000] bg-[#FEE2E2] text-[#800000]'
-                              : 'border-[#166534] bg-[#DCFCE7] text-[#14532D]'
+                              ? 'border-[#800000] bg-white text-[#800000]'
+                              : 'border-[#000080] bg-white text-[#000080]'
                           }`}
                         >
                           {change.action === 'delete' ? 'DEL' : 'MOD'}
@@ -107,7 +107,7 @@ export function GitHistoryView({
                       </div>
                     </div>
                     {previewPath === change.path && change.content !== undefined && (
-                      <pre className="max-h-60 overflow-auto border-t border-[#808080] bg-[#0B1020] p-3 font-mono text-[11px] leading-relaxed text-[#E2E8F0]">
+                      <pre className="max-h-60 overflow-auto border-t border-[#808080] bg-[#F8F7F3] p-3 font-mono text-[11px] leading-relaxed text-black">
                         {change.encoding === 'base64'
                           ? `[Binary base64 payload — ${change.content.length.toLocaleString()} base64 chars, AES-256-GCM encrypted]`
                           : change.content}

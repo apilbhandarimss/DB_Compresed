@@ -139,7 +139,7 @@ const { items } = db.query({ chapter: 'Sets and logic', limit: 25 });
     checklist: [
       'Click "Re-Encrypt & Save" in the Question Bank toolbar (or Step 3 inside Git Database .enc editor).',
       'Enter your BANK_MASTER_KEY_B64 and click "Encrypt & Verify Decrypt (AES-256-GCM)".',
-      'Once SHA-256 + AAD + decrypt verification turns green, commit directly to GitHub or download bank.enc + manifest.json to push with git.',
+      'Once SHA-256 + AAD + decrypt verification passes, commit directly to GitHub or download bank.enc + manifest.json to push with git.',
     ],
     tip: 'If bank.enc is over ~2.8 MB, download both files and run git add dist-bank && git commit && git push so serverless request size limits never block you.',
     actionLabel: 'Inspect Session & Revocation',
@@ -232,11 +232,11 @@ export function WalkthroughModal({ onNavigate, onClose }: WalkthroughModalProps)
                         isActive
                           ? 'border-white bg-white text-[#000080] font-bold'
                           : isDone
-                            ? 'border-[#14532D] bg-[#DCFCE7] text-[#14532D]'
+                            ? 'border-[#000080] bg-[#DCE8FA] text-[#000080] font-bold'
                             : 'border-[#808080] bg-white text-black'
                       }`}
                     >
-                      {isDone ? '✓' : idx + 1}
+                      {isDone ? 'OK' : idx + 1}
                     </span>
                     <span className="truncate">{s.title.replace(/^\d+\.\s*/, '')}</span>
                   </button>
@@ -270,7 +270,7 @@ export function WalkthroughModal({ onNavigate, onClose }: WalkthroughModalProps)
                   {activeStep.checklist.map((item, i) => (
                     <li key={i} className="flex items-start gap-2 text-xs leading-relaxed text-black">
                       <CheckCircle2
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#14532D]"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#000080]"
                         aria-hidden="true"
                       />
                       <span>{item}</span>
@@ -296,7 +296,7 @@ export function WalkthroughModal({ onNavigate, onClose }: WalkthroughModalProps)
                     >
                       {copiedCode ? (
                         <>
-                          <Check className="h-3 w-3 text-[#14532D]" aria-hidden="true" />
+                          <Check className="h-3 w-3 text-[#000080]" aria-hidden="true" />
                           Copied
                         </>
                       ) : (
@@ -307,13 +307,13 @@ export function WalkthroughModal({ onNavigate, onClose }: WalkthroughModalProps)
                       )}
                     </button>
                   </div>
-                  <pre className="db-sunken max-h-40 overflow-auto bg-[#0B1020] p-2.5 font-mono text-[11px] leading-relaxed text-[#E2E8F0]">
+                  <pre className="db-sunken max-h-40 overflow-auto bg-white p-2.5 font-mono text-[11px] leading-relaxed text-black">
                     {activeStep.codeSnippet.code}
                   </pre>
                 </div>
               )}
 
-              <div className="border border-[#808080] bg-[#FFFCE0] px-3 py-2 text-xs leading-relaxed text-black">
+              <div className="db-sunken bg-white px-3 py-2 text-xs leading-relaxed text-black">
                 <strong>Note:</strong> {activeStep.tip}
               </div>
             </div>

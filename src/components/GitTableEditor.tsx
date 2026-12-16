@@ -440,7 +440,7 @@ export function GitTableEditor({
               {file.format}
             </span>
             {file.dirty && (
-              <span className="bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#78350F]">
+              <span className="border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#000080]">
                 MODIFIED
               </span>
             )}
@@ -523,7 +523,7 @@ export function GitTableEditor({
       </div>
 
       {parseError && (
-        <div role="alert" className="border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs text-[#800000]">
+        <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs text-[#800000]">
           Parse error: {parseError}. Edit the raw file below to fix syntax.
         </div>
       )}
@@ -677,7 +677,7 @@ export function GitTableEditor({
           </div>
           <div className="p-3">
             {rawError && (
-              <div role="alert" className="mb-2.5 border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs text-[#800000]">
+              <div role="alert" className="db-sunken mb-2.5 border-[#800000] bg-white px-3 py-2 text-xs text-[#800000]">
                 {rawError}
               </div>
             )}
@@ -687,7 +687,7 @@ export function GitTableEditor({
               rows={18}
               spellCheck={false}
               aria-label="Raw file editor"
-              className="db-sunken w-full bg-[#0B1020] p-3 font-mono text-xs leading-relaxed text-[#E2E8F0] focus:outline-none"
+              className="db-sunken w-full bg-white p-3 font-mono text-xs leading-relaxed text-black focus:outline-none"
             />
           </div>
         </div>

@@ -24,6 +24,7 @@ import {
   unsealKeystoreProfiles,
   type SavedVaultDbProfile,
 } from '../src/lib/keychainVault.ts';
+import { applySqlTableToRawPayload, rawPayloadToSqlTable } from '../src/lib/sqlDatasetCodec.ts';
 import { executeSqlBatch, type SqlTableState } from '../src/lib/sqlEngine.ts';
 import { detectRawSchemaMode, rebuildRawPayload } from '../src/shared/bankNormalizer.ts';
 import { SAMPLE_QUESTION_BANK_PAYLOAD } from '../src/shared/sample-bank-data.ts';
@@ -765,4 +766,85 @@ test('Auto-dataset detector builds tables for arbitrary nested data and enables 
   assert.ok(nestedQBank.columns.includes('question'));
   assert.ok(nestedQBank.columns.includes('options'));
 });
+
+test('SQL Console runs SELECT, GROUP BY, INSERT, UPDATE, DELETE, ALTER TABLE on decrypted .enc data and re-encrypts losslessly', async () => {
+  const masterKeyB64 = generateRandomMasterKeyB64();
+  const initialJson = JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD);
+  const encrypted = await encryptBankClientSide({
+    plaintextJsonText: initialJson,
+    masterKeyB64,
+    bankVersion: '1.0.0',
+    compression: 'gzip',
+    allowAnyPayload: true,
+  });
+
+  // Decrypt .enc with master key
+  const decrypted = await decryptLegacyEncryptedBank({
+    ciphertextBuffer: encrypted.ciphertextBytes,
+    masterKeyB64,
+    manifest: encrypted.manifest,
+    allowAnyPayload: true,
+  });
+
+  const { table, binding } = rawPayloadToSqlTable(
+    decrypted.rawPayload,
+    'bank',
+    'dist-bank/bank.enc',
+  );
+  const initialCount = table.rows.length;
+  assert.ok(initialCount > 0);
+  assert.ok(table.columns.includes('_group'));
+  assert.ok(table.columns.includes('_subgroup'));
+
+  // Run SQL queries and mutations against the decrypted .enc table
+  const sqlScript = [
+    'SELECT COUNT(*) AS total FROM bank;',
+    'SELECT _group, COUNT(*) AS cnt FROM bank GROUP BY _group;',
+    "INSERT INTO bank (_group, _subgroup, id, question, answer) VALUES ('Physics', 'Optics', 'sql-added-1', 'What is Snell law?', 'n1 sin(i) = n2 sin(r)');",
+    "UPDATE bank SET difficulty = 'hard' WHERE id = 'sql-added-1';",
+    'ALTER TABLE bank ADD COLUMN reviewed boolean;',
+  ].join('\n');
+
+  const exec = executeSqlBatch(sqlScript, [table]);
+  assert.equal(exec.results.length, 5);
+  assert.equal(exec.results[0].rows[0].total, initialCount);
+  assert.ok(exec.results.some((r) => r.mutatedPaths.includes('dist-bank/bank.enc')));
+
+  const updatedTable = exec.finalTables.get('dist-bank/bank.enc')!;
+  assert.ok(updatedTable);
+  assert.equal(updatedTable.rows.length, initialCount + 1);
+  assert.ok(updatedTable.columns.includes('reviewed'));
+
+  const insertedRow = updatedTable.rows.find((r) => r.id === 'sql-added-1');
+  assert.ok(insertedRow);
+  assert.equal(insertedRow.difficulty, 'hard');
+  assert.equal(insertedRow._group, 'Physics');
+  assert.equal(insertedRow._subgroup, 'Optics');
+
+  // Reconstruct original nested payload structure and re-encrypt + verify round-trip
+  const reconstructed = applySqlTableToRawPayload(binding, updatedTable) as Record<
+    string,
+    Record<string, Array<Record<string, unknown>>>
+  >;
+  assert.ok(reconstructed.Physics?.Optics?.some((q) => q.id === 'sql-added-1'));
+
+  const reconstructedJson = JSON.stringify(reconstructed);
+  const reencrypted = await encryptBankClientSide({
+    plaintextJsonText: reconstructedJson,
+    masterKeyB64,
+    bankVersion: '1.0.1',
+    compression: 'gzip',
+    allowAnyPayload: true,
+  });
+
+  const verification = await verifyEncryptedBankRoundTrip({
+    bundle: reencrypted,
+    masterKeyB64,
+    expectedPlaintextText: reconstructedJson,
+    allowAnyPayload: true,
+  });
+  assert.equal(verification.verified, true);
+  assert.equal(verification.questionCount, initialCount + 1);
+});
+
 

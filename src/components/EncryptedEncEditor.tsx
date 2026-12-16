@@ -17,6 +17,7 @@ import {
   Search,
   ShieldCheck,
   Table2,
+  Terminal,
   Trash2,
   Unlock,
   Upload,
@@ -63,6 +64,13 @@ interface EncryptedEncEditorProps {
   stagedChanges: Record<string, RepoChangeInput>;
   onStageVerifiedFiles: (changes: RepoChangeInput[], notice: string) => void;
   onCommittedToGithub: (notice: string) => Promise<void>;
+  onOpenSqlWithDecrypted?: (data: {
+    encPath: string;
+    manifestPath: string;
+    manifest: BankManifest;
+    masterKeyB64: string;
+    rawPayload: unknown;
+  }) => void;
 }
 
 const RAW_TEXT_LIMIT_BYTES = 512 * 1024;
@@ -121,6 +129,7 @@ export function EncryptedEncEditor({
   stagedChanges,
   onStageVerifiedFiles,
   onCommittedToGithub,
+  onOpenSqlWithDecrypted,
 }: EncryptedEncEditorProps) {
   const manifestCandidates = useMemo(
     () => repoFiles.filter((f) => f.path.toLowerCase().endsWith('.json')).map((f) => f.path),
@@ -892,12 +901,12 @@ export function EncryptedEncEditor({
               AES-256-GCM .ENC
             </span>
             {hasChanges && (
-              <span className="bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#78350F]">
+              <span className="border border-[#000080] bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#000080]">
                 +{dirtyStats.added} / ~{dirtyStats.edited} / -{dirtyStats.deleted}
               </span>
             )}
             {roundTripVerify && (
-              <span className="inline-flex items-center gap-1 bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-bold text-[#14532D]">
+              <span className="inline-flex items-center gap-1 border border-[#000080] bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#000080]">
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 DECRYPT VERIFIED
               </span>
@@ -905,22 +914,42 @@ export function EncryptedEncEditor({
           </div>
 
           {decryptedManifest && (
-            <button
-              type="button"
-              onClick={() => {
-                setDecryptedManifest(null);
-                setRawPayload(null);
-                setQuestions([]);
-                setOriginalRawText('');
-                setEditedRawText('');
-                invalidateVerification();
-                setStatusMsg('Cleared decrypted data from memory.');
-              }}
-              className="db-btn inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold"
-            >
-              <Lock className="h-3 w-3" aria-hidden="true" />
-              Lock File
-            </button>
+            <div className="flex items-center gap-1.5">
+              {onOpenSqlWithDecrypted && rawPayload !== null && typeof rawPayload === 'object' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenSqlWithDecrypted({
+                      encPath,
+                      manifestPath,
+                      manifest: decryptedManifest,
+                      masterKeyB64: reencryptKeyB64 || masterKeyB64,
+                      rawPayload,
+                    })
+                  }
+                  className="db-btn inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold text-[#000080]"
+                >
+                  <Terminal className="h-3 w-3" aria-hidden="true" />
+                  SQL Console
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDecryptedManifest(null);
+                  setRawPayload(null);
+                  setQuestions([]);
+                  setOriginalRawText('');
+                  setEditedRawText('');
+                  invalidateVerification();
+                  setStatusMsg('Cleared decrypted data from memory.');
+                }}
+                className="db-btn inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold"
+              >
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                Lock File
+              </button>
+            </div>
           )}
         </div>
 
@@ -930,12 +959,12 @@ export function EncryptedEncEditor({
           </p>
 
           {statusMsg && (
-            <div className="mt-2.5 border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
+            <div className="db-sunken mt-2.5 border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
               {statusMsg}
             </div>
           )}
           {errorMsg && (
-            <div role="alert" className="mt-2.5 border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
+            <div role="alert" className="db-sunken mt-2.5 border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
               {errorMsg}
             </div>
           )}
@@ -1107,14 +1136,14 @@ export function EncryptedEncEditor({
                     className="db-btn flex w-full items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold"
                   >
                     <Upload className="h-3.5 w-3.5 text-[#000080]" aria-hidden="true" />
-                    {localManifestText ? 'manifest.json loaded ✓' : 'Choose local manifest.json'}
+                    {localManifestText ? 'manifest.json loaded' : 'Choose local manifest.json'}
                   </button>
                 </div>
               </div>
             )}
 
             {previewManifest ? (
-              <div className="border border-[#000080] bg-[#EEF4FC] p-2.5 font-mono text-[11px] text-black space-y-1">
+              <div className="db-sunken p-2.5 font-mono text-[11px] text-black space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-bold text-[#000080]">
                   <span>Paired manifest.json — Key Requirements</span>
                   <span>version: {previewManifest.bankVersion}</span>
@@ -1127,7 +1156,7 @@ export function EncryptedEncEditor({
                 </div>
               </div>
             ) : (
-              <div className="border border-[#808080] bg-[#FFFCE0] px-2.5 py-2 text-[11px] text-[#333333]">
+              <div className="db-sunken px-2.5 py-2 text-[11px] text-[#333333]">
                 Load or choose <code className="font-mono font-bold">manifest.json</code> to verify the required{' '}
                 <code className="font-mono">bankVersion</code> and enter the Master Key for{' '}
                 <code className="font-mono font-bold">{getFileName(encPath)}</code>.
@@ -1418,7 +1447,7 @@ export function EncryptedEncEditor({
                                       key={idx}
                                       className={`border px-2.5 py-1.5 text-xs ${
                                         isCorrect
-                                          ? 'border-[#166534] bg-[#DCFCE7] text-[#14532D] font-bold'
+                                          ? 'border-[#000080] bg-[#DCE8FA] text-black font-bold'
                                           : 'border-[#808080] bg-white text-black'
                                       }`}
                                     >
@@ -1493,7 +1522,7 @@ export function EncryptedEncEditor({
                     invalidateVerification();
                   }}
                   spellCheck={false}
-                  className="db-sunken w-full bg-[#0B1020] p-3 font-mono text-xs leading-relaxed text-[#E2E8F0] focus:outline-none"
+                  className="db-sunken w-full bg-white p-3 font-mono text-xs leading-relaxed text-black focus:outline-none"
                 />
               </div>
             </div>
@@ -1614,26 +1643,26 @@ export function EncryptedEncEditor({
               </div>
 
               {reencryptedBundle && roundTripVerify && (
-                <div className="space-y-2.5 border border-[#166534] bg-[#DCFCE7] p-3 text-[#14532D]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="db-sunken space-y-2.5 border-[#000080] bg-white p-3 text-black">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#000080]">
                     <span className="inline-flex items-center gap-1.5 font-bold">
-                      <ShieldCheck className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+                      <ShieldCheck className="h-4 w-4 text-[#000080]" aria-hidden="true" />
                       Round-Trip Decrypt Passed — Safe to Push
                     </span>
-                    <span className="font-mono text-[11px]">
-                      {formatBytes(roundTripVerify.plaintextBytes)} → {formatBytes(roundTripVerify.ciphertextBytes)}
+                    <span className="font-mono text-[11px] text-black">
+                      {formatBytes(roundTripVerify.plaintextBytes)} -&gt; {formatBytes(roundTripVerify.ciphertextBytes)}
                     </span>
                   </div>
                   <div className="grid gap-1 font-mono text-[11px] sm:grid-cols-2">
-                    <div>✓ Ciphertext SHA-256: {roundTripVerify.ciphertextSha256.slice(0, 16)}…</div>
-                    <div>✓ Plaintext SHA-256: {roundTripVerify.plaintextSha256.slice(0, 16)}…</div>
-                    <div>✓ Manifest AAD verified</div>
-                    <div>✓ AES-256-GCM decrypt matches edited data</div>
+                    <div>[OK] Ciphertext SHA-256: {roundTripVerify.ciphertextSha256.slice(0, 16)}...</div>
+                    <div>[OK] Plaintext SHA-256: {roundTripVerify.plaintextSha256.slice(0, 16)}...</div>
+                    <div>[OK] Manifest AAD verified</div>
+                    <div>[OK] AES-256-GCM decrypt matches edited data</div>
                   </div>
 
                   {mode === 'github' && selectedRepo && (
                     reencryptedBundle.ciphertextBase64.length <= 2_800_000 ? (
-                      <div className="flex flex-wrap items-center gap-2 border-t border-[#166534]/40 pt-2">
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[#808080] pt-2">
                         <input
                           type="text"
                           value={commitMessage}
@@ -1653,7 +1682,7 @@ export function EncryptedEncEditor({
                         </button>
                       </div>
                     ) : (
-                      <div className="border-t border-[#166534]/40 pt-2 text-[11px]">
+                      <div className="border-t border-[#808080] pt-2 text-[11px]">
                         This verified `.enc` is {formatBytes(roundTripVerify.ciphertextBytes)} (above Vercel's ~2.8 MB API push cap). Download both files above and push them to your repo with Git.
                       </div>
                     )

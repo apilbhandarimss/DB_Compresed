@@ -557,7 +557,7 @@ export function QuestionEditorModal({
               className="db-input mt-1 w-full p-2 text-sm"
             />
             {showMathPreview && questionText.trim() && (
-              <div className="db-sunken mt-2 bg-[#FFFCE0] px-3 py-2 text-sm text-black">
+              <div className="db-sunken mt-2 bg-white px-3 py-2 text-sm text-black">
                 <div className="mb-0.5 text-[11px] font-bold text-[#000080]">Live Preview</div>
                 <MathText text={questionText} />
               </div>
@@ -596,7 +596,7 @@ export function QuestionEditorModal({
                         }}
                         className={`flex h-7 w-7 shrink-0 items-center justify-center text-[11px] font-bold ${
                           isSelectedAnswer
-                            ? 'border-2 border-[#14532D] bg-[#14532D] text-white'
+                            ? 'border-2 border-[#000080] bg-[#000080] text-white'
                             : 'db-btn'
                         }`}
                       >
@@ -629,7 +629,7 @@ export function QuestionEditorModal({
                         onClick={() =>
                           setOptionsList((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        className="db-btn p-1.5 text-[#991B1B]"
+                        className="db-btn p-1.5 text-[#800000]"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -726,7 +726,7 @@ export function QuestionEditorModal({
           </div>
 
           {error && (
-            <div role="alert" className="border border-[#991B1B] bg-[#FEE2E2] px-3 py-2 font-semibold text-[#7F1D1D]">
+            <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 font-semibold text-[#800000]">
               {error}
             </div>
           )}

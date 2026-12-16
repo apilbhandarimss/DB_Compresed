@@ -99,7 +99,7 @@ export function QuestionCard({ item, onEdit, onDelete }: QuestionCardProps) {
                 type="button"
                 onClick={() => onDelete(item)}
                 title="Delete question"
-                className="db-btn inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#991B1B]"
+                className="db-btn inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#800000]"
               >
                 <Trash2 className="h-3 w-3" aria-hidden="true" />
                 Delete
@@ -133,14 +133,14 @@ export function QuestionCard({ item, onEdit, onDelete }: QuestionCardProps) {
                 btnStyle = 'border-2 border-[#000080] bg-[#DCE8FA] text-black';
                 keyStyle = 'border-[#000080] bg-[#000080] text-white';
               } else if (showFeedback && selected && correct) {
-                btnStyle = 'border-2 border-[#14532D] bg-[#DCFCE7] text-[#14532D]';
-                keyStyle = 'border-[#14532D] bg-[#14532D] text-white';
+                btnStyle = 'border-2 border-[#000080] bg-[#DCE8FA] text-black font-semibold';
+                keyStyle = 'border-[#000080] bg-[#000080] text-white';
               } else if (showFeedback && selected && !correct) {
-                btnStyle = 'border-2 border-[#991B1B] bg-[#FEE2E2] text-[#7F1D1D]';
-                keyStyle = 'border-[#991B1B] bg-[#991B1B] text-white';
+                btnStyle = 'border-2 border-[#800000] bg-white text-[#800000]';
+                keyStyle = 'border-[#800000] bg-[#800000] text-white';
               } else if (showFeedback && !selected && correct) {
-                btnStyle = 'border-2 border-[#15803D] bg-[#F0FDF4] text-[#14532D]';
-                keyStyle = 'border-[#15803D] bg-[#DCFCE7] text-[#14532D]';
+                btnStyle = 'border-2 border-[#000080] bg-[#EEF4FC] text-black';
+                keyStyle = 'border-[#000080] bg-[#DCE8FA] text-[#000080]';
               }
 
               return (
@@ -161,13 +161,13 @@ export function QuestionCard({ item, onEdit, onDelete }: QuestionCardProps) {
                     </span>
                   </span>
                   {showFeedback && correct && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-[#14532D]">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-[#000080]">
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />
                       OK
                     </span>
                   )}
                   {showFeedback && selected && !correct && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-[#991B1B]">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-[#800000]">
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                       No
                     </span>
@@ -220,7 +220,7 @@ export function QuestionCard({ item, onEdit, onDelete }: QuestionCardProps) {
         </div>
 
         {showSolution && item.solution && (
-          <div className="db-sunken mt-2.5 bg-[#FFFCE0] p-3 text-xs leading-relaxed text-black">
+          <div className="db-sunken mt-2.5 bg-white p-3 text-xs leading-relaxed text-black">
             <MathText text={item.solution} />
           </div>
         )}

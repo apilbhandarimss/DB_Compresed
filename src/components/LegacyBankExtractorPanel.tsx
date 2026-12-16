@@ -12,7 +12,6 @@ import {
   KeyRound,
   Lock,
   ShieldCheck,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import {
@@ -481,8 +480,8 @@ export function LegacyBankExtractorPanel({
             re-encrypt tables back into <code className="font-mono font-bold">bank.enc</code>.
           </p>
 
-          <div className="flex flex-wrap items-center gap-2 border border-[#166534] bg-[#DCFCE7] px-3 py-2 text-xs text-[#14532D]">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#166534]" aria-hidden="true" />
+          <div className="db-sunken flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-black">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[#000080]" aria-hidden="true" />
             <span>
               Zero-upload browser cryptography: keys pasted from your old <code className="font-mono">.env</code>{' '}
               stay strictly in browser memory, never touch Vercel or external APIs, and are never stored in{' '}
@@ -516,19 +515,19 @@ export function LegacyBankExtractorPanel({
       </div>
 
       {statusMsg && (
-        <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-medium text-[#000080]">
+        <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-medium text-[#000080]">
           {statusMsg}
         </div>
       )}
 
       {errorMsg && (
-        <div role="alert" className="border border-[#800000] bg-[#FEE2E2] px-3 py-2 text-xs font-medium text-[#800000]">
+        <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs font-medium text-[#800000]">
           {errorMsg}
         </div>
       )}
 
       {envWarnings.length > 0 && (
-        <div className="border border-[#B45309] bg-[#FEF3C7] px-3 py-2 text-xs text-[#78350F]">
+        <div className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs text-[#800000]">
           {envWarnings.map((w, i) => (
             <div key={i}>{w}</div>
           ))}
@@ -553,7 +552,7 @@ export function LegacyBankExtractorPanel({
             onClick={handleExtractFromUnlockedSession}
             className="db-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <Database className="h-3.5 w-3.5" aria-hidden="true" />
             Extract Unlocked Session
           </button>
         </div>
@@ -912,7 +911,7 @@ export function LegacyBankExtractorPanel({
                 </div>
 
                 {activePreviewFile && (
-                  <pre className="db-sunken max-h-72 overflow-auto bg-[#0B1020] p-3 font-mono text-[11px] leading-relaxed text-[#E2E8F0]">
+                  <pre className="db-sunken max-h-72 overflow-auto bg-white p-3 font-mono text-[11px] leading-relaxed text-black">
                     {activePreviewFile.content.slice(0, 6000)}
                     {activePreviewFile.content.length > 6000 ? '\n... (preview truncated)' : ''}
                   </pre>
@@ -1020,9 +1019,9 @@ export function LegacyBankExtractorPanel({
             </button>
 
             {encryptResult && (
-              <div className="space-y-2.5 border border-[#166534] bg-[#DCFCE7] p-3 text-xs text-[#14532D]">
-                <div className="font-bold">
-                  Encrypted Ready · {encryptResult.manifest.questionCount} records ·{' '}
+              <div className="db-sunken space-y-2.5 border-[#000080] bg-white p-3 text-xs text-black">
+                <div className="font-bold text-[#000080]">
+                  Encrypted Ready | {encryptResult.manifest.questionCount} records |{' '}
                   {encryptResult.manifest.ciphertextBytes} bytes
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

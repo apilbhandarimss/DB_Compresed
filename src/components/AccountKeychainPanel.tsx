@@ -327,7 +327,7 @@ export function AccountKeychainPanel({
         </div>
 
         {authStatus?.connected && authStatus.user && (
-          <span className="inline-flex items-center gap-1 bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-bold text-[#14532D]">
+          <span className="inline-flex items-center gap-1 border border-[#000080] bg-white px-2 py-0.5 text-[11px] font-bold text-[#000080]">
             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
             @{authStatus.user.login}
           </span>
@@ -343,12 +343,12 @@ export function AccountKeychainPanel({
         </p>
 
         {statusMsg && (
-          <div className="border border-[#000080] bg-[#DCE8FA] px-3 py-2 text-xs font-semibold text-[#000080]">
+          <div className="db-sunken border-[#000080] bg-white px-3 py-2 text-xs font-semibold text-[#000080]">
             {statusMsg}
           </div>
         )}
         {errorMsg && (
-          <div role="alert" className="border border-[#991B1B] bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#7F1D1D]">
+          <div role="alert" className="db-sunken border-[#800000] bg-white px-3 py-2 text-xs font-semibold text-[#800000]">
             {errorMsg}
           </div>
         )}
@@ -365,7 +365,7 @@ export function AccountKeychainPanel({
               Sign in with GitHub to Access Saved Keys
             </button>
             {authStatus?.oauthConfigured === false && (
-              <span className="text-xs text-[#7F1D1D]">
+              <span className="text-xs text-[#800000]">
                 Configure <code className="font-mono">GITHUB_CLIENT_ID</code> &amp;{' '}
                 <code className="font-mono">GITHUB_CLIENT_SECRET</code> to enable GitHub account saving.
               </span>
@@ -460,7 +460,7 @@ export function AccountKeychainPanel({
             ) : (
               <div className="db-sunken space-y-3 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C0C0C0] pb-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#14532D]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#000080]">
                     <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                     Keychain Unlocked ({unlockedProfiles.length} saved)
                   </span>
@@ -542,7 +542,7 @@ export function AccountKeychainPanel({
                             disabled={busy}
                             onClick={() => void handleDeleteProfile(p.id)}
                             aria-label={`Delete ${p.label}`}
-                            className="db-btn p-1.5 text-[#991B1B]"
+                            className="db-btn p-1.5 text-[#800000]"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>

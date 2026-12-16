@@ -711,6 +711,19 @@ export class QuestionBankManager {
     return resp.exportData;
   }
 
+  async replaceUnlockedRawPayload(
+    rawPayload: unknown,
+  ): Promise<{ facets: WorkerFacets; datasetMeta: WorkerDatasetMeta }> {
+    const resp = await this.workerClient.call<{
+      facets: WorkerFacets;
+      datasetMeta: WorkerDatasetMeta;
+    }>({
+      type: 'REPLACE_RAW_PAYLOAD',
+      rawPayload,
+    });
+    return { facets: resp.facets, datasetMeta: resp.datasetMeta };
+  }
+
   async lockAndClearMemoryKey(): Promise<void> {
     this.sessionToken = null;
     this.sessionInfo = null;
