@@ -18,9 +18,18 @@
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
         { "key": "Pragma", "value": "no-cache" }
       ]
+    },
+    {
+      "source": "/auth/callback",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+        { "key": "Pragma", "value": "no-cache" }
+      ]
     }
   ],
   "rewrites": [
+    { "source": "/auth/callback", "destination": "/api/auth/callback" },
+    { "source": "/auth/callback/", "destination": "/api/auth/callback" },
     { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

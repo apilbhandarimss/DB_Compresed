@@ -1,9 +1,19 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import accessRequestHandler from './api/access/request.ts';
 import adminRevokeHandler from './api/admin/revoke.ts';
+import authCallbackHandler from './api/auth/callback.ts';
+import authLogoutHandler from './api/auth/logout.ts';
+import authStatusHandler from './api/auth/status.ts';
+import authUrlHandler from './api/auth/url.ts';
+import githubBranchHandler from './api/github/branch.ts';
+import githubCommitHandler from './api/github/commit.ts';
+import githubFileHandler from './api/github/file.ts';
+import githubReposHandler from './api/github/repos.ts';
+import githubTreeHandler from './api/github/tree.ts';
 import keyAuthorizeHandler from './api/key/authorize.ts';
 import pipelineConfigHandler from './api/pipeline/config.ts';
 import sessionRenewHandler from './api/session/renew.ts';
@@ -16,7 +26,7 @@ import { encryptBankBuffer } from './tools/encrypt-bank.ts';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env['PORT'] || 3000);
 
 function adaptHandler(
   handler: (req: ApiRequest, res: ApiResponse) => Promise<void>,
@@ -36,7 +46,7 @@ function adaptHandler(
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // Prepare an in-memory encrypted demo bank for local preview when no external GitHub repo is configured
   const demoVersion = '2026.12.15-preview';
@@ -68,7 +78,18 @@ async function startServer(): Promise<void> {
     res.send(ciphertextWithTag);
   });
 
-  // Mount the exact Vercel serverless handlers under /api/*
+  // Mount the exact Vercel serverless handlers under /api/* and /auth/callback
+  app.all('/api/auth/url', adaptHandler(authUrlHandler));
+  app.all(['/auth/callback', '/auth/callback/', '/api/auth/callback'], adaptHandler(authCallbackHandler));
+  app.all('/api/auth/status', adaptHandler(authStatusHandler));
+  app.all('/api/auth/logout', adaptHandler(authLogoutHandler));
+
+  app.all('/api/github/repos', adaptHandler(githubReposHandler));
+  app.all('/api/github/tree', adaptHandler(githubTreeHandler));
+  app.all('/api/github/file', adaptHandler(githubFileHandler));
+  app.all('/api/github/branch', adaptHandler(githubBranchHandler));
+  app.all('/api/github/commit', adaptHandler(githubCommitHandler));
+
   app.all('/api/access/request', adaptHandler(accessRequestHandler));
   app.all('/api/key/authorize', adaptHandler(keyAuthorizeHandler));
   app.all('/api/session/validate', adaptHandler(sessionValidateHandler));
@@ -78,18 +99,22 @@ async function startServer(): Promise<void> {
   app.all('/api/pipeline/config', adaptHandler(pipelineConfigHandler));
 
   // Mount Vite middleware in development
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static('dist'));
+    const distPath = path.resolve('dist');
+    app.use(express.static(distPath));
+    app.get(/.*/, (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VaultBank preview server listening on http://localhost:${PORT}`);
+    console.log(`VaultBank server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

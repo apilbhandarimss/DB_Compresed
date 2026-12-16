@@ -5,13 +5,14 @@ export interface ApiRequest {
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
   url?: string;
+  query?: Record<string, string | string[] | undefined>;
   socket?: { remoteAddress?: string };
 }
 
 export interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (data: unknown) => void;
-  setHeader: (name: string, value: string) => void;
+  setHeader: (name: string, value: string | string[]) => void;
   end: (chunk?: unknown) => void;
 }
 
@@ -76,12 +77,12 @@ export function applySecurityHeadersAndCors(req: ApiRequest, res: ApiResponse): 
   return true;
 }
 
-export async function parseJsonBody<T>(req: ApiRequest): Promise<T> {
+export async function parseJsonBody<T>(req: ApiRequest, maxBytes: number = 32_768): Promise<T> {
   if (req.body && typeof req.body === 'object') {
     return req.body as T;
   }
   if (typeof req.body === 'string') {
-    if (req.body.length > 32_768) {
+    if (req.body.length > maxBytes) {
       throw new Error('PAYLOAD_TOO_LARGE');
     }
     return JSON.parse(req.body) as T;
@@ -98,7 +99,7 @@ export async function parseJsonBody<T>(req: ApiRequest): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     stream.on('data', (chunk: Buffer) => {
       totalBytes += chunk.length;
-      if (totalBytes > 32_768) {
+      if (totalBytes > maxBytes) {
         reject(new Error('PAYLOAD_TOO_LARGE'));
         return;
       }

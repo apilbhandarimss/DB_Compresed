@@ -21,7 +21,7 @@ export interface SignedSessionPayload {
 // Ephemeral fallback secret used only if SESSION_SIGNING_SECRET env is unset in local dev
 let fallbackSigningSecret: Buffer | null = null;
 
-function getSigningSecret(): Buffer {
+export function getSigningSecret(): Buffer {
   const envSecret = process.env.SESSION_SIGNING_SECRET?.trim();
   if (envSecret) {
     return crypto.createHash('sha256').update(envSecret).digest();
@@ -73,6 +73,7 @@ function parseConfiguredPassphrases(): PassphraseEntry[] {
 
 export async function isPassphraseConfigured(): Promise<boolean> {
   if (parseConfiguredPassphrases().length > 0) return true;
+  if (process.env.VAULT_PASSPHRASE?.trim()) return true;
   const claimed = await sessionStore.getClaimedCredentials();
   return Boolean(claimed.passphrase);
 }
@@ -86,6 +87,16 @@ export async function verifyUserPassphrase(
       if (verifyScryptSecret(passphrase, entry.hash)) {
         return { valid: true, credentialId: entry.id };
       }
+    }
+    return { valid: false, credentialId: null };
+  }
+
+  const legacyEnvPassphrase = process.env.VAULT_PASSPHRASE?.trim();
+  if (legacyEnvPassphrase) {
+    const a = crypto.createHash('sha256').update(passphrase, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(legacyEnvPassphrase, 'utf8').digest();
+    if (crypto.timingSafeEqual(a, b)) {
+      return { valid: true, credentialId: 'vault-passphrase' };
     }
     return { valid: false, credentialId: null };
   }

@@ -30,6 +30,12 @@ export interface QueryResult {
   totalPages: number;
 }
 
+type RawSchemaMode =
+  | { kind: 'array' }
+  | { kind: 'wrapped-questions'; meta: Record<string, unknown> }
+  | { kind: 'single-subject' }
+  | { kind: 'nested-exam-subject' };
+
 type WorkerInboundMessage =
   | {
       type: 'DECRYPT_AND_LOAD';
@@ -44,12 +50,74 @@ type WorkerInboundMessage =
       filters: QueryFilters;
     }
   | {
+      type: 'UPSERT_QUESTION';
+      requestId: number;
+      question: QuestionRecord;
+    }
+  | {
+      type: 'DELETE_QUESTION';
+      requestId: number;
+      id: string | number;
+    }
+  | {
+      type: 'EXPORT_BANK';
+      requestId: number;
+    }
+  | {
       type: 'LOCK';
       requestId: number;
     };
 
+let inMemoryRawPayload: unknown = null;
+let inMemorySchemaMode: RawSchemaMode = { kind: 'array' };
 let inMemoryQuestions: QuestionRecord[] = [];
 let inMemoryFacets: WorkerFacets | null = null;
+
+function detectRawSchemaMode(parsed: unknown): RawSchemaMode {
+  if (Array.isArray(parsed)) return { kind: 'array' };
+  if (parsed && typeof parsed === 'object') {
+    const root = parsed as Record<string, unknown>;
+    if (Array.isArray(root.questions)) {
+      const meta: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(root)) {
+        if (k !== 'questions') meta[k] = v;
+      }
+      return { kind: 'wrapped-questions', meta };
+    }
+    for (const val of Object.values(root)) {
+      if (Array.isArray(val)) return { kind: 'single-subject' };
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        return { kind: 'nested-exam-subject' };
+      }
+    }
+  }
+  return { kind: 'array' };
+}
+
+function rebuildRawPayload(questions: QuestionRecord[], mode: RawSchemaMode): unknown {
+  if (mode.kind === 'array') return questions;
+  if (mode.kind === 'wrapped-questions') {
+    return { ...mode.meta, questions };
+  }
+  if (mode.kind === 'single-subject') {
+    const grouped: Record<string, QuestionRecord[]> = {};
+    for (const q of questions) {
+      const subj = String(q.subject || 'General');
+      if (!grouped[subj]) grouped[subj] = [];
+      grouped[subj].push(q);
+    }
+    return grouped;
+  }
+  const nested: Record<string, Record<string, QuestionRecord[]>> = {};
+  for (const q of questions) {
+    const ex = String(q.exam || 'general');
+    const subj = String(q.subject || 'General');
+    if (!nested[ex]) nested[ex] = {};
+    if (!nested[ex][subj]) nested[ex][subj] = [];
+    nested[ex][subj].push(q);
+  }
+  return nested;
+}
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
@@ -178,9 +246,53 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
   try {
     if (msg.type === 'LOCK') {
+      inMemoryRawPayload = null;
+      inMemorySchemaMode = { kind: 'array' };
       inMemoryQuestions = [];
       inMemoryFacets = null;
       self.postMessage({ requestId: msg.requestId, ok: true });
+      return;
+    }
+
+    if (msg.type === 'UPSERT_QUESTION') {
+      const targetId = String(msg.question.id);
+      const idx = inMemoryQuestions.findIndex((q) => String(q.id) === targetId);
+      if (idx >= 0) {
+        inMemoryQuestions = [
+          ...inMemoryQuestions.slice(0, idx),
+          msg.question,
+          ...inMemoryQuestions.slice(idx + 1),
+        ];
+      } else {
+        inMemoryQuestions = [msg.question, ...inMemoryQuestions];
+      }
+      inMemoryRawPayload = rebuildRawPayload(inMemoryQuestions, inMemorySchemaMode);
+      inMemoryFacets = buildFacets(inMemoryQuestions);
+      self.postMessage({ requestId: msg.requestId, ok: true, facets: inMemoryFacets });
+      return;
+    }
+
+    if (msg.type === 'DELETE_QUESTION') {
+      const targetId = String(msg.id);
+      inMemoryQuestions = inMemoryQuestions.filter((q) => String(q.id) !== targetId);
+      inMemoryRawPayload = rebuildRawPayload(inMemoryQuestions, inMemorySchemaMode);
+      inMemoryFacets = buildFacets(inMemoryQuestions);
+      self.postMessage({ requestId: msg.requestId, ok: true, facets: inMemoryFacets });
+      return;
+    }
+
+    if (msg.type === 'EXPORT_BANK') {
+      if (!inMemoryRawPayload && inMemoryQuestions.length === 0) {
+        throw new Error('Question bank is locked. Authenticate first to export.');
+      }
+      self.postMessage({
+        requestId: msg.requestId,
+        ok: true,
+        exportData: {
+          rawPayload: inMemoryRawPayload,
+          questions: inMemoryQuestions,
+        },
+      });
       return;
     }
 
@@ -225,6 +337,8 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       const parsed = JSON.parse(jsonText) as unknown;
       const questions = normalizeBankPayload(parsed);
 
+      inMemorySchemaMode = detectRawSchemaMode(parsed);
+      inMemoryRawPayload = parsed;
       inMemoryQuestions = questions;
       inMemoryFacets = buildFacets(questions);
 

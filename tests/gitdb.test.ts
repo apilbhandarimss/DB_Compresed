@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import { isPassphraseConfigured, verifyUserPassphrase } from '../api/_lib/auth.ts';
+import { parseCsvTable, serializeCsvTable } from '../src/lib/csvCodec.ts';
+import { parseJsonTable, serializeJsonTable } from '../src/lib/jsonTableCodec.ts';
+import {
+  buildExtractedDatasetBundle,
+  decryptLegacyEncryptedBank,
+  encryptBankClientSide,
+  generateRandomMasterKeyB64,
+  parseLegacyEnvText,
+} from '../src/lib/legacyBankExtractor.ts';
+import {
+  sealKeystoreProfiles,
+  unsealKeystoreProfiles,
+  type SavedVaultDbProfile,
+} from '../src/lib/keychainVault.ts';
+import { executeSqlBatch, type SqlTableState } from '../src/lib/sqlEngine.ts';
+import { SAMPLE_QUESTION_BANK_PAYLOAD } from '../src/shared/sample-bank-data.ts';
+import { encryptBankBuffer } from '../tools/encrypt-bank.ts';
+import { decryptAndVerifyBankBuffer } from '../tools/verify-decrypt-bank.ts';
+import {
+  assertValidBranch,
+  assertValidOwnerRepo,
+  sanitizeRepoPath,
+} from '../api/_lib/githubDb.ts';
+import {
+  consumeOAuthState,
+  createOAuthState,
+  getExpectedOrigin,
+  isAllowedRequestOrigin,
+  sealSessionCookie,
+  unsealSessionCookie,
+} from '../api/_lib/oauth.ts';
+import type { ApiRequest } from '../api/_lib/http.ts';
+
+test('CSV codec round-trips quoted commas, escaped quotes, and typed primitives', () => {
+  const csv = [
+    'id,name,notes,amount,paid',
+    '1,"Lovelace, Ada","She said ""hello""",240.5,true',
+    '2,Grace Hopper,Compiler lead,89,false',
+  ].join('\n');
+
+  const parsed = parseCsvTable(csv);
+  assert.deepEqual(parsed.columns, ['id', 'name', 'notes', 'amount', 'paid']);
+  assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.rows[0].id, 1);
+  assert.equal(parsed.rows[0].name, 'Lovelace, Ada');
+  assert.equal(parsed.rows[0].notes, 'She said "hello"');
+  assert.equal(parsed.rows[0].amount, 240.5);
+  assert.equal(parsed.rows[0].paid, true);
+
+  const reserialized = serializeCsvTable(parsed.columns, parsed.rows);
+  const reparsed = parseCsvTable(reserialized);
+  assert.deepEqual(reparsed.rows, parsed.rows);
+});
+
+test('JSON table codec supports array and wrapped collection schemas losslessly', () => {
+  const wrapped = JSON.stringify({
+    version: 2,
+    rows: [
+      { id: 10, title: 'Quantum Mechanics', active: true },
+      { id: 11, title: 'Linear Algebra', active: false },
+    ],
+  });
+
+  const parsed = parseJsonTable(wrapped);
+  assert.deepEqual(parsed.columns, ['id', 'title', 'active']);
+  assert.equal(parsed.wrapper.mode, 'wrapped');
+  assert.equal(parsed.rows.length, 2);
+
+  const out = serializeJsonTable(
+    [...parsed.rows, { id: 12, title: 'Thermodynamics', active: true }],
+    parsed.wrapper,
+  );
+  const obj = JSON.parse(out) as { version: number; rows: unknown[] };
+  assert.equal(obj.version, 2);
+  assert.equal(obj.rows.length, 3);
+});
+
+test('SQL engine executes SELECT, GROUP BY, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP across JSON and CSV tables', () => {
+  const initialTables: SqlTableState[] = [
+    {
+      name: 'users',
+      path: 'tables/users.json',
+      format: 'json',
+      columns: ['id', 'name', 'role', 'credits'],
+      rows: [
+        { id: 1, name: 'Ada', role: 'admin', credits: 100 },
+        { id: 2, name: 'Grace', role: 'editor', credits: 80 },
+        { id: 3, name: 'Alan', role: 'editor', credits: 60 },
+      ],
+    },
+  ];
+
+  const batch = `
+    SHOW TABLES;
+    INSERT INTO users (id, name, role, credits) VALUES (4, 'Margaret', 'admin', 140);
+    UPDATE users SET credits = 90 WHERE name = 'Grace';
+    DELETE FROM users WHERE id = 3;
+    SELECT role, COUNT(*) AS total, SUM(credits) AS sum_credits FROM users GROUP BY role ORDER BY sum_credits DESC;
+    CREATE TABLE metrics.csv (id INT, label TEXT, val NUMBER);
+    INSERT INTO metrics.csv (id, label, val) VALUES (1, 'uptime', 99.9);
+    ALTER TABLE metrics.csv ADD COLUMN unit TEXT;
+  `;
+
+  const { results, finalTables } = executeSqlBatch(batch, initialTables);
+  assert.equal(results.length, 8);
+  assert.equal(results[0].kind, 'meta');
+  assert.equal(results[1].affectedRows, 1);
+  assert.equal(results[2].affectedRows, 1);
+  assert.equal(results[3].affectedRows, 1);
+
+  const groupResult = results[4];
+  assert.equal(groupResult.rows.length, 2);
+  assert.equal(groupResult.rows[0].role, 'admin');
+  assert.equal(groupResult.rows[0].total, 2);
+  assert.equal(groupResult.rows[0].sum_credits, 240);
+
+  const metricsTbl = finalTables.get('tables/metrics.csv');
+  assert.ok(metricsTbl);
+  assert.deepEqual(metricsTbl.columns, ['id', 'label', 'val', 'unit']);
+  assert.equal(metricsTbl.rows.length, 1);
+
+  const dropRes = executeSqlBatch('DROP TABLE metrics.csv;', [...finalTables.values()]);
+  assert.equal(dropRes.results[0].droppedPaths[0], 'tables/metrics.csv');
+  assert.equal(dropRes.finalTables.has('tables/metrics.csv'), false);
+});
+
+test('Vercel-stateless OAuth state, sealed session cookie, and GitHub path guards enforce security invariants', async () => {
+  const { state, nonce } = createOAuthState();
+  assert.equal(await consumeOAuthState(state, 'wrong-nonce'), false);
+  // Single-use already consumed on attempt above
+  assert.equal(await consumeOAuthState(state, nonce), false);
+
+  const fresh = createOAuthState();
+  assert.equal(await consumeOAuthState(fresh.state, fresh.nonce), true);
+  assert.equal(await consumeOAuthState(fresh.state, fresh.nonce), false);
+
+  const sealed = sealSessionCookie('gho_test_token_123', {
+    login: 'octocat',
+    name: 'Octocat',
+    avatarUrl: null,
+    htmlUrl: 'https://github.com/octocat',
+  });
+  const unsealed = unsealSessionCookie(sealed);
+  assert.ok(unsealed);
+  assert.equal(unsealed.accessToken, 'gho_test_token_123');
+  assert.equal(unsealed.user.login, 'octocat');
+  // Tampered ciphertext rejected
+  assert.equal(unsealSessionCookie(sealed.slice(0, -2) + 'xx'), null);
+
+  assert.throws(() => assertValidOwnerRepo('../evil', 'repo'));
+  assert.throws(() => assertValidBranch('main..evil'));
+  assert.throws(() => sanitizeRepoPath('../../etc/passwd'));
+  assert.equal(sanitizeRepoPath('/tables/users.json'), 'tables/users.json');
+
+  const validReq: ApiRequest = { headers: { origin: getExpectedOrigin() } };
+  const badReq: ApiRequest = { headers: { origin: 'https://evil.example.com' } };
+  const missingReq: ApiRequest = { headers: {} };
+  assert.equal(isAllowedRequestOrigin(validReq), true);
+  assert.equal(isAllowedRequestOrigin(badReq), false);
+  assert.equal(isAllowedRequestOrigin(missingReq), false);
+});
+
+test('Legacy .env extractor parses old configs, cross-decrypts Node/WebCrypto bank.enc, exports JSON/CSV/SQL, and supports VAULT_PASSPHRASE fallback', async () => {
+  const keyA = generateRandomMasterKeyB64();
+  const keyB = generateRandomMasterKeyB64();
+
+  const legacyEnv = [
+    '# Legacy Vercel VaultBank deployment env',
+    'GITHUB_BANK_URL="https://github.com/apilbhandarimss/DB_Compresed/tree/main/dist-bank"',
+    `GITHUB_DATABASES_JSON='{"default":"https://cdn.jsdelivr.net/gh/org/bank@main","archive":"http://insecure.example.com/bad"}'`,
+    `BANK_MASTER_KEY_B64=${keyA}`,
+    `BANK_KEYRING_JSON='{"2026.12.01":"${keyB}","2026.12.16":"${keyA}"}'`,
+    'VAULT_PASSPHRASE="legacy-cohort-passphrase"',
+  ].join('\n');
+
+  const parsedEnv = parseLegacyEnvText(legacyEnv);
+  assert.equal(parsedEnv.masterKeyB64, keyA);
+  assert.equal(parsedEnv.keyring['2026.12.01'], keyB);
+  assert.equal(parsedEnv.databases.length, 2);
+  assert.equal(
+    parsedEnv.databases[1].url,
+    'https://raw.githubusercontent.com/apilbhandarimss/DB_Compresed/main/dist-bank',
+  );
+  assert.equal(parsedEnv.warnings.length, 1);
+
+  // 1. Encrypt with Node CLI helper -> decrypt with browser-side extractor using keyring
+  const rawPayloadBuffer = Buffer.from(JSON.stringify(SAMPLE_QUESTION_BANK_PAYLOAD), 'utf8');
+  const nodeEncrypted = encryptBankBuffer({
+    plaintextJson: rawPayloadBuffer,
+    masterKey: Buffer.from(keyB, 'base64'),
+    bankVersion: '2026.12.01',
+    compression: 'gzip',
+  });
+
+  const extracted = await decryptLegacyEncryptedBank({
+    manifest: nodeEncrypted.manifest,
+    ciphertextBuffer: new Uint8Array(nodeEncrypted.ciphertextWithTag),
+    masterKeyB64: keyA, // Intentionally different from keyB so keyring version resolution is verified
+    keyring: parsedEnv.keyring,
+  });
+
+  assert.deepEqual(extracted.rawPayload, SAMPLE_QUESTION_BANK_PAYLOAD);
+  assert.ok(extracted.questions.length >= 5);
+
+  // Wrong key strictly fails GCM verification
+  await assert.rejects(
+    decryptLegacyEncryptedBank({
+      manifest: nodeEncrypted.manifest,
+      ciphertextBuffer: new Uint8Array(nodeEncrypted.ciphertextWithTag),
+      masterKeyB64: keyA,
+    }),
+  );
+
+  // 2. Build JSON / CSV / SQL extraction bundle & test SQL + CSV integrity
+  const bundle = buildExtractedDatasetBundle({
+    rawPayload: extracted.rawPayload,
+    questions: extracted.questions,
+    bankVersion: extracted.manifest.bankVersion,
+    baseName: 'legacy_qbank',
+    splitBySubject: true,
+  });
+
+  const origFile = bundle.find((f) => f.path === 'legacy_qbank.original.json');
+  const jsonFile = bundle.find((f) => f.path === 'tables/legacy_qbank.json');
+  const csvFile = bundle.find((f) => f.path === 'tables/legacy_qbank.csv');
+  const sqlFile = bundle.find((f) => f.path === 'migrations/legacy_qbank.sql');
+
+  assert.ok(origFile && jsonFile && csvFile && sqlFile);
+  assert.deepEqual(JSON.parse(origFile.content), SAMPLE_QUESTION_BANK_PAYLOAD);
+
+  const parsedCsv = parseCsvTable(csvFile.content);
+  assert.equal(parsedCsv.rows.length, extracted.questions.length);
+  assert.ok(sqlFile.content.includes('CREATE TABLE IF NOT EXISTS legacy_qbank'));
+  assert.ok(sqlFile.content.includes('INSERT INTO legacy_qbank'));
+
+  // 3. Re-encrypt in browser Web Crypto -> verify using Node CLI verifier
+  const clientEncrypted = await encryptBankClientSide({
+    plaintextJsonText: origFile.content,
+    masterKeyB64: keyA,
+    bankVersion: '2026.12.16',
+    compression: 'gzip',
+  });
+
+  const nodeVerified = decryptAndVerifyBankBuffer(
+    Buffer.from(clientEncrypted.ciphertextBytes),
+    clientEncrypted.manifest,
+    Buffer.from(keyA, 'base64'),
+  );
+  assert.deepEqual(nodeVerified.rawPayload, SAMPLE_QUESTION_BANK_PAYLOAD);
+
+  // 4. VAULT_PASSPHRASE server fallback works cleanly when ACCESS_PASSPHRASE_HASHES is unset
+  const prevHashes = process.env.ACCESS_PASSPHRASE_HASHES;
+  const prevVaultPass = process.env.VAULT_PASSPHRASE;
+  delete process.env.ACCESS_PASSPHRASE_HASHES;
+  process.env.VAULT_PASSPHRASE = 'old-env-passphrase-secret';
+  try {
+    assert.equal(await isPassphraseConfigured(), true);
+    const okAuth = await verifyUserPassphrase('old-env-passphrase-secret');
+    assert.equal(okAuth.valid, true);
+    assert.equal(okAuth.credentialId, 'vault-passphrase');
+    const badAuth = await verifyUserPassphrase('wrong-passphrase');
+    assert.equal(badAuth.valid, false);
+  } finally {
+    if (prevHashes !== undefined) process.env.ACCESS_PASSPHRASE_HASHES = prevHashes;
+    else delete process.env.ACCESS_PASSPHRASE_HASHES;
+    if (prevVaultPass !== undefined) process.env.VAULT_PASSPHRASE = prevVaultPass;
+    else delete process.env.VAULT_PASSPHRASE;
+  }
+});
+
+test('Encrypted GitHub account keychain seals and unseals master keys for external links and private repos', async () => {
+  const key1 = generateRandomMasterKeyB64();
+  const key2 = generateRandomMasterKeyB64();
+
+  const profiles: SavedVaultDbProfile[] = [
+    {
+      id: 'prof-1',
+      label: 'Public CDN Bank',
+      sourceType: 'url',
+      sourceUrl: 'https://cdn.jsdelivr.net/gh/org/bank@main',
+      masterKeyB64: key1,
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    },
+    {
+      id: 'prof-2',
+      label: 'Private Repo Bank',
+      sourceType: 'github',
+      repoOwner: 'apilbhandarimss',
+      repoName: 'private-qbank',
+      branch: 'main',
+      manifestPath: 'dist-bank/manifest.json',
+      encPath: 'dist-bank/bank.enc',
+      masterKeyB64: key2,
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    },
+  ];
+
+  const envelope = await sealKeystoreProfiles(profiles, 'strong-vault-passphrase');
+  assert.equal(envelope.kdf, 'PBKDF2-SHA256');
+  assert.equal(envelope.cipher, 'AES-256-GCM');
+  assert.equal(envelope.profileCount, 2);
+  // Plaintext keys must never appear in serialized envelope
+  assert.equal(JSON.stringify(envelope).includes(key1), false);
+  assert.equal(JSON.stringify(envelope).includes(key2), false);
+
+  const decrypted = await unsealKeystoreProfiles(envelope, 'strong-vault-passphrase');
+  assert.deepEqual(decrypted, profiles);
+
+  await assert.rejects(unsealKeystoreProfiles(envelope, 'wrong-passphrase'));
+  await assert.rejects(
+    unsealKeystoreProfiles({ ...envelope, aad: 'tampered-aad' }, 'strong-vault-passphrase'),
+  );
+});
+
+

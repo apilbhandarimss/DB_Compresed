@@ -4,12 +4,19 @@ import type {
   CachePhase,
   CacheStats,
   KeyAuthorizeResponse,
+  QuestionRecord,
   SessionInfo,
   SessionRenewResponse,
   SessionValidateResponse,
   SetupStatusResponse,
 } from '../shared/types.ts';
 import type { QueryFilters, QueryResult, WorkerFacets } from '../workers/bankDecryptWorker.ts';
+import {
+  AES_KEY_BITS,
+  AES_KEY_BYTES,
+  BANK_CIPHER_ALGORITHM,
+  buildBankAad,
+} from '../shared/crypto-constants.ts';
 import {
   generateEphemeralEcdh,
   sha256Hex,
@@ -22,6 +29,7 @@ import {
   requestPersistentStorage,
   type CachedBankRecord,
 } from './indexedDbManager.ts';
+import { base64ToUint8Array } from './legacyBankExtractor.ts';
 
 export interface DownloadProgress {
   loadedBytes: number;
@@ -42,7 +50,16 @@ class WorkerClient {
       this.worker = new Worker(new URL('../workers/bankDecryptWorker.ts', import.meta.url), {
         type: 'module',
       });
-      this.worker.onmessage = (event: MessageEvent<{ requestId: number; ok: boolean; error?: string; facets?: WorkerFacets; result?: QueryResult }>) => {
+      this.worker.onmessage = (
+        event: MessageEvent<{
+          requestId: number;
+          ok: boolean;
+          error?: string;
+          facets?: WorkerFacets;
+          result?: QueryResult;
+          exportData?: { rawPayload: unknown; questions: QuestionRecord[] };
+        }>,
+      ) => {
         const msg = event.data;
         const entry = this.pending.get(msg.requestId);
         if (!entry) return;
@@ -117,11 +134,12 @@ export function normalizeSourceBaseUrl(url: string): string {
 }
 
 export class QuestionBankManager {
-  // Session token & unwrapped CryptoKey exist strictly in memory (never localStorage or IndexedDB)
+  // Session token, unwrapped CryptoKey & optional user-provided key exist strictly in memory
   private sessionToken: string | null = null;
   private sessionInfo: SessionInfo | null = null;
   private sessionSyncedAtMs = 0;
   private decryptionKey: CryptoKey | null = null;
+  private directMasterKeyB64: string | null = null;
   private workerClient = new WorkerClient();
 
   async fetchSetupStatus(): Promise<SetupStatusResponse> {
@@ -469,6 +487,113 @@ export class QuestionBankManager {
     };
   }
 
+  async unlockWithDirectMasterKey(params: {
+    manifest: BankManifest;
+    ciphertextBuffer: ArrayBuffer;
+    masterKeyB64: string;
+    keyring?: Record<string, string>;
+    sourceUrlForCache?: string;
+  }): Promise<{ facets: WorkerFacets; cachedRecord: CachedBankRecord }> {
+    const { manifest, ciphertextBuffer, masterKeyB64, keyring = {}, sourceUrlForCache } = params;
+    if (!manifest || !manifest.bankVersion || !manifest.ivB64 || !manifest.ciphertextSha256) {
+      throw new Error('Manifest is missing required encryption metadata.');
+    }
+    if (manifest.algorithm !== BANK_CIPHER_ALGORITHM) {
+      throw new Error(`Unsupported cipher algorithm: ${manifest.algorithm}`);
+    }
+    if (ciphertextBuffer.byteLength !== manifest.ciphertextBytes) {
+      throw new Error(
+        `Encrypted file size mismatch (expected ${manifest.ciphertextBytes} bytes, got ${ciphertextBuffer.byteLength}).`,
+      );
+    }
+
+    const actualSha = await sha256Hex(ciphertextBuffer);
+    if (actualSha !== manifest.ciphertextSha256) {
+      throw new Error('Encrypted file failed SHA-256 integrity verification.');
+    }
+
+    const expectedAad = buildBankAad(
+      manifest.bankVersion,
+      manifest.plaintextSha256,
+      manifest.formatVersion,
+    );
+    if (manifest.aad !== expectedAad) {
+      throw new Error('Manifest AAD integrity verification failed.');
+    }
+
+    const resolvedKeyB64 = (
+      keyring[manifest.bankVersion] ||
+      keyring.default ||
+      masterKeyB64
+    ).trim();
+    if (!resolvedKeyB64) {
+      throw new Error(`No 256-bit master key provided for version "${manifest.bankVersion}".`);
+    }
+
+    const rawKeyBytes = base64ToUint8Array(resolvedKeyB64);
+    if (rawKeyBytes.length !== AES_KEY_BYTES) {
+      rawKeyBytes.fill(0);
+      throw new Error(`Master key must be ${AES_KEY_BYTES} bytes (got ${rawKeyBytes.length}).`);
+    }
+
+    let importedKey: CryptoKey;
+    try {
+      importedKey = await crypto.subtle.importKey(
+        'raw',
+        rawKeyBytes,
+        { name: 'AES-GCM', length: AES_KEY_BITS },
+        false,
+        ['decrypt'],
+      );
+    } finally {
+      rawKeyBytes.fill(0);
+    }
+
+    const record: CachedBankRecord = sourceUrlForCache
+      ? await commitBankAtomically(manifest, ciphertextBuffer, sourceUrlForCache)
+      : {
+          id: 'active',
+          manifest,
+          ciphertextBuffer,
+          sourceUrl: 'github-private-repo',
+          downloadedAt: Date.now(),
+        };
+
+    const workerResp = await this.workerClient.call<{ facets: WorkerFacets }>({
+      type: 'DECRYPT_AND_LOAD',
+      key: importedKey,
+      manifest,
+      ciphertextBuffer,
+    });
+
+    this.sessionToken = null;
+    this.sessionInfo = null;
+    this.decryptionKey = importedKey;
+    this.directMasterKeyB64 = resolvedKeyB64;
+
+    return { facets: workerResp.facets, cachedRecord: record };
+  }
+
+  async upsertQuestion(question: QuestionRecord): Promise<WorkerFacets> {
+    const resp = await this.workerClient.call<{ facets: WorkerFacets }>({
+      type: 'UPSERT_QUESTION',
+      question,
+    });
+    return resp.facets;
+  }
+
+  async deleteQuestion(id: string | number): Promise<WorkerFacets> {
+    const resp = await this.workerClient.call<{ facets: WorkerFacets }>({
+      type: 'DELETE_QUESTION',
+      id,
+    });
+    return resp.facets;
+  }
+
+  getDirectMasterKeyInMemory(): string | null {
+    return this.directMasterKeyB64;
+  }
+
   async queryQuestions(filters: QueryFilters): Promise<QueryResult> {
     const resp = await this.workerClient.call<{ result: QueryResult }>({
       type: 'QUERY',
@@ -477,10 +602,20 @@ export class QuestionBankManager {
     return resp.result;
   }
 
+  async exportUnlockedBank(): Promise<{ rawPayload: unknown; questions: QuestionRecord[] }> {
+    const resp = await this.workerClient.call<{
+      exportData: { rawPayload: unknown; questions: QuestionRecord[] };
+    }>({
+      type: 'EXPORT_BANK',
+    });
+    return resp.exportData;
+  }
+
   async lockAndClearMemoryKey(): Promise<void> {
     this.sessionToken = null;
     this.sessionInfo = null;
     this.decryptionKey = null;
+    this.directMasterKeyB64 = null;
     try {
       await this.workerClient.call({ type: 'LOCK' });
     } catch {

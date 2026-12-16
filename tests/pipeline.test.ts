@@ -57,8 +57,8 @@ function mockApiCall(
     json(data: unknown) {
       jsonBody = data;
     },
-    setHeader(name: string, value: string) {
-      responseHeaders[name.toLowerCase()] = value;
+    setHeader(name: string, value: string | string[]) {
+      responseHeaders[name.toLowerCase()] = Array.isArray(value) ? value.join(', ') : value;
     },
     end() {},
   };
