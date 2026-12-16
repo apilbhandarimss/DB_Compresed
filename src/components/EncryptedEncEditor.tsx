@@ -259,7 +259,7 @@ export function EncryptedEncEditor({
   }) {
     const keyToUse = reencryptKeyB64.trim() || masterKeyB64.trim();
     if (!keyToUse) return;
-    if (opts.plaintextJsonText.length > 5_000_000) {
+    if (opts.plaintextJsonText.length > 35_000_000) {
       setStatusMsg(
         `${opts.summaryLabel} Large payload — click "Re-Encrypt & Test Decrypt" in Step 3 when finished editing.`,
       );
@@ -288,7 +288,7 @@ export function EncryptedEncEditor({
       setRoundTripVerify(verify);
       setCommitMessage(opts.defaultCommitMsg);
 
-      if (bundle.ciphertextBase64.length <= 2_800_000 && onAutoStageVerifiedFiles) {
+      if (onAutoStageVerifiedFiles) {
         onAutoStageVerifiedFiles(
           [
             {
@@ -307,7 +307,7 @@ export function EncryptedEncEditor({
           `${opts.summaryLabel} Decrypt-verified & staged ${encPath} + ${manifestPath} for Git commit.`,
         );
         setStatusMsg(
-          `${opts.summaryLabel} Re-encrypted, decrypt-verified & staged for commit.`,
+          `${opts.summaryLabel} Re-encrypted (${formatBytes(verify.ciphertextBytes)}), decrypt-verified & staged for commit.`,
         );
       } else {
         setStatusMsg(
@@ -419,17 +419,13 @@ export function EncryptedEncEditor({
           // Fall back to authenticated GitHub proxy API
         }
         if (!cipherBytes) {
-          if (selectedRepoFile && selectedRepoFile.size > 3_100_000) {
-            throw new Error(
-              `Private repo file ${encPath} (${formatBytes(selectedRepoFile.size)}) exceeds Vercel's 4.5 MB API proxy limit. Switch Source above to "Upload Local .enc + manifest.json" or make the distribution repo public to stream directly from GitHub.`,
-            );
-          }
           const ef = await githubClient.readFile(
             selectedRepo.owner,
             selectedRepo.repo,
             activeBranch,
             encPath,
             'base64',
+            selectedRepoFile?.size,
           );
           cipherBytes = base64ToUint8Array(ef.content);
         }
@@ -829,12 +825,6 @@ export function EncryptedEncEditor({
 
   function handleStageVerified() {
     if (!reencryptedBundle || !roundTripVerify) return;
-    if (reencryptedBundle.ciphertextBase64.length > 2_800_000) {
-      setErrorMsg(
-        `Encrypted .enc (${formatBytes(roundTripVerify.ciphertextBytes)}) exceeds Vercel's 2.8 MB API commit limit. Download both files below and push with Git CLI.`,
-      );
-      return;
-    }
     onStageVerifiedFiles(
       [
         {
@@ -865,12 +855,6 @@ export function EncryptedEncEditor({
           ? { bundle: reencryptedBundle, verify: roundTripVerify }
           : await buildAndVerifyEncrypted();
 
-      if (bundle.ciphertextBase64.length > 2_800_000) {
-        throw new Error(
-          `Encrypted .enc (${formatBytes(verify.ciphertextBytes)}) exceeds Vercel's 2.8 MB serverless commit limit. Use the Download buttons below and push with Git.`,
-        );
-      }
-
       const res = await githubClient.commitChanges({
         owner: selectedRepo.owner,
         repo: selectedRepo.repo,
@@ -890,6 +874,7 @@ export function EncryptedEncEditor({
             encoding: 'utf8',
           },
         ],
+        onProgress: (progressMsg) => setStatusMsg(progressMsg),
       });
 
       setDirtyStats({ added: 0, edited: 0, deleted: 0 });
@@ -1025,17 +1010,10 @@ export function EncryptedEncEditor({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const { bundle, verify } =
+      const { bundle } =
         reencryptedBundle && roundTripVerify
-          ? { bundle: reencryptedBundle, verify: roundTripVerify }
+          ? { bundle: reencryptedBundle }
           : await buildAndVerifyEncrypted();
-
-      if (bundle.ciphertextBase64.length > 2_800_000) {
-        setErrorMsg(
-          `Encrypted .enc (${formatBytes(verify.ciphertextBytes)}) exceeds Vercel's 2.8 MB API commit limit. Download both files in Step 3 and push with Git CLI.`,
-        );
-        return;
-      }
 
       const changes: RepoChangeInput[] = [
         {
@@ -1198,25 +1176,23 @@ export function EncryptedEncEditor({
                       setErrorMsg(null);
                       try {
                         const { bundle } = await buildAndVerifyEncrypted();
-                        if (bundle.ciphertextBase64.length <= 2_800_000) {
-                          onStageVerifiedFiles(
-                            [
-                              {
-                                path: encPath,
-                                action: 'upsert',
-                                content: bundle.ciphertextBase64,
-                                encoding: 'base64',
-                              },
-                              {
-                                path: manifestPath,
-                                action: 'upsert',
-                                content: bundle.manifestJsonText,
-                                encoding: 'utf8',
-                              },
-                            ],
-                            `Verified decrypt & staged ${encPath} + ${manifestPath} for Git commit.`,
-                          );
-                        }
+                        onStageVerifiedFiles(
+                          [
+                            {
+                              path: encPath,
+                              action: 'upsert',
+                              content: bundle.ciphertextBase64,
+                              encoding: 'base64',
+                            },
+                            {
+                              path: manifestPath,
+                              action: 'upsert',
+                              content: bundle.manifestJsonText,
+                              encoding: 'utf8',
+                            },
+                          ],
+                          `Verified decrypt & staged ${encPath} + ${manifestPath} for Git commit.`,
+                        );
                       } catch (err) {
                         setErrorMsg(err instanceof Error ? err.message : 'Encrypt & stage failed.');
                       } finally {
@@ -1898,17 +1874,15 @@ export function EncryptedEncEditor({
 
                 {reencryptedBundle && roundTripVerify && (
                   <>
-                    {reencryptedBundle.ciphertextBase64.length <= 2_800_000 && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleStageVerified}
-                        className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
-                      >
-                        <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                        Stage Both for Commit
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleStageVerified}
+                      className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
+                    >
+                      <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      Stage Both for Commit
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1960,8 +1934,8 @@ export function EncryptedEncEditor({
                   </div>
 
                   {mode === 'github' && selectedRepo && (
-                    reencryptedBundle.ciphertextBase64.length <= 2_800_000 ? (
-                      <div className="flex flex-wrap items-center gap-2 border-t border-[#808080] pt-2">
+                    <div className="space-y-1.5 border-t border-[#808080] pt-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
                           value={commitMessage}
@@ -1977,14 +1951,15 @@ export function EncryptedEncEditor({
                           className="db-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1 font-bold"
                         >
                           <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          Push Verified .enc + manifest.json to GitHub
+                          {busy ? 'Pushing...' : 'Push Verified .enc + manifest.json to GitHub'}
                         </button>
                       </div>
-                    ) : (
-                      <div className="border-t border-[#808080] pt-2 text-[11px]">
-                        This verified `.enc` is {formatBytes(roundTripVerify.ciphertextBytes)} (above Vercel's ~2.8 MB API push cap). Download both files above and push them to your repo with Git.
-                      </div>
-                    )
+                      {reencryptedBundle.ciphertextBase64.length > 2_400_000 && (
+                        <div className="text-[11px] text-[#404040]">
+                          File is {formatBytes(roundTripVerify.ciphertextBytes)} — automatically uploads in 1.8 MB Git blob chunks so Vercel&apos;s 4.5 MB API cap never blocks your push.
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

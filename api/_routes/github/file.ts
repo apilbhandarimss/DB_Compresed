@@ -21,7 +21,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const branch = getQueryParam(req, 'branch') || 'main';
     const filePath = getQueryParam(req, 'path') || '';
     const encodingParam = getQueryParam(req, 'encoding') === 'base64' ? 'base64' : 'utf8';
-    const file = await readRepoFile(session.accessToken, owner, repo, branch, filePath, encodingParam);
+    const rawOffset = getQueryParam(req, 'offset');
+    const rawLength = getQueryParam(req, 'length');
+    const offset = rawOffset !== undefined ? Number(rawOffset) : undefined;
+    const length = rawLength !== undefined ? Number(rawLength) : undefined;
+    const file = await readRepoFile(session.accessToken, owner, repo, branch, filePath, encodingParam, {
+      offset,
+      length,
+    });
     res.status(200).json(file);
   } catch (err) {
     const status =

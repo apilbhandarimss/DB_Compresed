@@ -414,12 +414,6 @@ export function LegacyBankExtractorPanel({
 
   function handleStageEncryptedBundle() {
     if (!encryptResult) return;
-    if (encryptResult.ciphertextBase64.length > 2_800_000) {
-      setErrorMsg(
-        'Encrypted bundle exceeds the ~2.8 MB serverless commit limit. Download bank.enc and manifest.json and push them directly with Git.',
-      );
-      return;
-    }
     const dir = encryptOutDir.trim().replace(/^\/+|\/+$/g, '');
     const prefix = dir ? `${dir}/` : '';
     onStageFilesToGitDb(

@@ -32,7 +32,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       branch?: string;
       message?: string;
       changes?: RepoChangeInput[];
-    }>(req, 4 * 1024 * 1024);
+    }>(req, 12 * 1024 * 1024);
 
     const result = await commitRepoChanges(session.accessToken, {
       owner: String(body?.owner || ''),

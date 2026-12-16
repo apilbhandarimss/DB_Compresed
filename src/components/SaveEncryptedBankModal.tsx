@@ -153,12 +153,6 @@ export function SaveEncryptedBankModal({
       setError('Run Re-Encrypt & Test Decrypt verification before pushing to GitHub.');
       return;
     }
-    if (bundle.ciphertextBase64.length > 2_800_000) {
-      setError(
-        'Encrypted bank exceeds the ~2.8 MB serverless commit limit. Download bank.enc & manifest.json and push directly with Git.',
-      );
-      return;
-    }
     const [owner, repo] = targetRepoFullName.split('/');
     if (!owner || !repo) {
       setError('Select a target GitHub repository.');
@@ -189,6 +183,7 @@ export function SaveEncryptedBankModal({
             encoding: 'base64',
           },
         ],
+        onProgress: (msg) => setStatus(msg),
       });
       onSaved?.(`Committed updated ${prefix}bank.enc & manifest.json to ${owner}/${repo} (${res.commitSha.slice(0, 7)}).`);
       onClose();
@@ -323,7 +318,7 @@ export function SaveEncryptedBankModal({
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                {onStageToGitDb && bundle.ciphertextBase64.length <= 2_800_000 && (
+                {onStageToGitDb && (
                   <button
                     type="button"
                     onClick={() => {

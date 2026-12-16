@@ -1345,18 +1345,17 @@ export function SqlConsoleView({
 
               {activeDecryptedEnc.reencryptedBundle && activeDecryptedEnc.roundTripVerify && (
                 <>
-                  {selectedOption?.kind === 'repo-enc' &&
-                    activeDecryptedEnc.reencryptedBundle.ciphertextBase64.length <= 2_800_000 && (
-                      <button
-                        type="button"
-                        disabled={reencBusy}
-                        onClick={() => onStageEncTarget(activeDecryptedEnc.targetPath)}
-                        className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
-                      >
-                        <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                        Stage .enc + manifest.json
-                      </button>
-                    )}
+                  {selectedOption?.kind === 'repo-enc' && (
+                    <button
+                      type="button"
+                      disabled={reencBusy}
+                      onClick={() => onStageEncTarget(activeDecryptedEnc.targetPath)}
+                      className="db-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold"
+                    >
+                      <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      Stage .enc + manifest.json
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onDownloadEncTarget(activeDecryptedEnc.targetPath, 'enc')}
@@ -1392,8 +1391,7 @@ export function SqlConsoleView({
 
                 {mode === 'github' &&
                   selectedRepo &&
-                  selectedOption?.kind === 'repo-enc' &&
-                  activeDecryptedEnc.reencryptedBundle.ciphertextBase64.length <= 2_800_000 && (
+                  selectedOption?.kind === 'repo-enc' && (
                     <div className="flex flex-wrap items-center gap-2 border-t border-[#808080] pt-2">
                       <input
                         type="text"

@@ -15,6 +15,7 @@ import bankDeleteHandler from './api/_routes/bank/delete.ts';
 import bankMutateHandler from './api/_routes/bank/mutate.ts';
 import bankQuestionsHandler from './api/_routes/bank/questions.ts';
 import bankUpdateHandler from './api/_routes/bank/update.ts';
+import githubBlobChunkHandler from './api/_routes/github/blob-chunk.ts';
 import githubBranchHandler from './api/_routes/github/branch.ts';
 import githubCommitHandler from './api/_routes/github/commit.ts';
 import githubFileHandler from './api/_routes/github/file.ts';
@@ -54,7 +55,7 @@ async function startServer(): Promise<void> {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   // Prepare an in-memory encrypted demo bank for local preview when no external GitHub repo is configured
   const demoVersion = '2026.12.15-preview';
@@ -106,6 +107,7 @@ async function startServer(): Promise<void> {
   app.all('/api/github/tree', adaptHandler(githubTreeHandler));
   app.all('/api/github/file', adaptHandler(githubFileHandler));
   app.all('/api/github/branch', adaptHandler(githubBranchHandler));
+  app.all('/api/github/blob-chunk', adaptHandler(githubBlobChunkHandler));
   app.all('/api/github/commit', adaptHandler(githubCommitHandler));
 
   app.all('/api/bank/questions', adaptHandler(bankQuestionsHandler));

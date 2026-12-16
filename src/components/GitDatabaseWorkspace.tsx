@@ -814,12 +814,14 @@ export function GitDatabaseWorkspace({
             // Fallback to GitHub API
           }
           if (!cipherBytes) {
+            const targetItem = repoFiles.find((rf) => rf.path === targetPath);
             const ef = await githubClient.readFile(
               selectedRepo.owner,
               selectedRepo.repo,
               activeBranch,
               targetPath,
               'base64',
+              targetItem?.size,
             );
             cipherBytes = base64ToUint8Array(ef.content);
           }
@@ -950,12 +952,6 @@ export function GitDatabaseWorkspace({
     const item = decryptedEncMap[targetPath];
     if (!item?.entry.reencryptedBundle || !item.entry.roundTripVerify) return;
     const { reencryptedBundle, manifestPath } = item.entry;
-    if (reencryptedBundle.ciphertextBase64.length > 2_800_000) {
-      setBannerError(
-        `Encrypted file exceeds Vercel's 2.8 MB API commit limit. Use Download .enc + manifest.json and push with Git.`,
-      );
-      return;
-    }
     handleStageManyFiles(
       [
         {
@@ -994,11 +990,6 @@ export function GitDatabaseWorkspace({
       throw new Error('Run Re-Encrypt & Test Decrypt before pushing to GitHub.');
     }
     const { reencryptedBundle, manifestPath } = item.entry;
-    if (reencryptedBundle.ciphertextBase64.length > 2_800_000) {
-      throw new Error(
-        `Encrypted file exceeds Vercel's 2.8 MB serverless commit limit. Download both files and push with Git.`,
-      );
-    }
 
     const res = await githubClient.commitChanges({
       owner: selectedRepo.owner,
@@ -1021,6 +1012,7 @@ export function GitDatabaseWorkspace({
           encoding: 'utf8',
         },
       ],
+      onProgress: (msg) => setBannerNotice(msg),
     });
 
     setStagedChanges({});
@@ -1168,6 +1160,7 @@ export function GitDatabaseWorkspace({
           branch: activeBranch,
           message,
           changes,
+          onProgress: (msg) => setBannerNotice(msg),
         });
         setStagedChanges({});
         setPendingEncDirty({});
@@ -1418,7 +1411,7 @@ export function GitDatabaseWorkspace({
                     if (f.name.toLowerCase().endsWith('.enc')) {
                       const existingEnc = repoFiles.find((rf) => rf.format === 'enc');
                       const targetPath = existingEnc?.path || `dist-bank/${f.name}`;
-                      if (f.size <= 2_800_000) {
+                      if (f.size <= 35_000_000) {
                         f.arrayBuffer().then((buf) => {
                           const bytes = new Uint8Array(buf);
                           let bin = '';
@@ -1433,7 +1426,7 @@ export function GitDatabaseWorkspace({
                         setActiveFilePath(targetPath);
                         setSubTab('tables');
                         setBannerNotice(
-                          `${f.name} is ${(f.size / (1024 * 1024)).toFixed(1)} MB — use "Local .enc File (40 MB+)" in the .enc editor to load it along with manifest.json.`,
+                          `${f.name} is ${(f.size / (1024 * 1024)).toFixed(1)} MB — use "Local .enc File" in the .enc editor to load it along with manifest.json.`,
                         );
                       }
                     } else {

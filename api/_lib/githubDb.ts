@@ -1,7 +1,46 @@
+import crypto from 'node:crypto';
+
 const GITHUB_API_BASE = 'https://api.github.com';
 
 const OWNER_REPO_REGEX = /^[a-zA-Z0-9._-]{1,100}$/;
 const BRANCH_REGEX = /^[a-zA-Z0-9._/-]{1,120}$/;
+const GIT_SHA_REGEX = /^[a-fA-F0-9]{40}$/;
+const MAX_CHUNK_BASE64_CHARS = 2_800_000;
+const MAX_CHUNKS_PER_FILE = 60;
+const CHUNK_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHED_CHUNKS = 32;
+
+const globalChunkStore = globalThis as typeof globalThis & {
+  __vaultBankBlobCache?: Map<string, { buf: Buffer; expiresAt: number }>;
+};
+const transientBlobCache = (globalChunkStore.__vaultBankBlobCache ??= new Map());
+
+function hashTokenScope(accessToken: string): string {
+  return crypto.createHash('sha256').update(accessToken, 'utf8').digest('hex').slice(0, 24);
+}
+
+function setCachedBlobBuffer(cacheKey: string, buf: Buffer): void {
+  const now = Date.now();
+  for (const [k, v] of transientBlobCache.entries()) {
+    if (v.expiresAt <= now) transientBlobCache.delete(k);
+  }
+  while (transientBlobCache.size >= MAX_CACHED_CHUNKS) {
+    const oldest = transientBlobCache.keys().next().value;
+    if (!oldest) break;
+    transientBlobCache.delete(oldest);
+  }
+  transientBlobCache.set(cacheKey, { buf, expiresAt: now + CHUNK_CACHE_TTL_MS });
+}
+
+function getCachedBlobBuffer(cacheKey: string): Buffer | null {
+  const entry = transientBlobCache.get(cacheKey);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    transientBlobCache.delete(cacheKey);
+    return null;
+  }
+  return entry.buf;
+}
 
 export interface RepoSummary {
   id: number;
@@ -47,6 +86,7 @@ export interface RepoChangeInput {
   action: 'upsert' | 'delete';
   content?: string;
   encoding?: 'utf8' | 'base64';
+  chunkBlobShas?: string[];
 }
 
 export function assertValidOwnerRepo(owner: string, repo: string): void {
@@ -343,7 +383,17 @@ export async function readRepoFile(
   branch: string,
   rawPath: string,
   encoding: 'utf8' | 'base64' = 'utf8',
-): Promise<{ path: string; sha: string; size: number; content: string; encoding: 'utf8' | 'base64' }> {
+  range?: { offset?: number; length?: number },
+): Promise<{
+  path: string;
+  sha: string;
+  size: number;
+  content: string;
+  encoding: 'utf8' | 'base64';
+  offset?: number;
+  length?: number;
+  totalBytes?: number;
+}> {
   assertValidOwnerRepo(owner, repo);
   assertValidBranch(branch);
   const filePath = sanitizeRepoPath(rawPath);
@@ -363,29 +413,134 @@ export async function readRepoFile(
     throw new Error('Selected path is not a file.');
   }
 
-  if (data.content && data.encoding === 'base64') {
-    const cleanB64 = data.content.replace(/\n/g, '');
-    const content = encoding === 'base64' ? cleanB64 : Buffer.from(cleanB64, 'base64').toString('utf8');
-    return { path: filePath, sha: data.sha, size: data.size, content, encoding };
+  const hasRange =
+    range !== undefined &&
+    typeof range.offset === 'number' &&
+    Number.isFinite(range.offset) &&
+    range.offset >= 0 &&
+    typeof range.length === 'number' &&
+    Number.isFinite(range.length) &&
+    range.length > 0;
+
+  const tokenScope = hashTokenScope(accessToken);
+  const blobCacheKey = `${tokenScope}:${owner}/${repo}:blob:${data.sha}`;
+
+  let fileBuf: Buffer | null = hasRange ? getCachedBlobBuffer(blobCacheKey) : null;
+  if (!fileBuf) {
+    if (data.content && data.encoding === 'base64') {
+      const cleanB64 = data.content.replace(/\n/g, '');
+      fileBuf = Buffer.from(cleanB64, 'base64');
+    } else {
+      const blobResp = await githubFetch<{ content: string; encoding: string; size: number }>(
+        accessToken,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(data.sha)}`,
+      );
+      if (blobResp.data.encoding === 'base64') {
+        fileBuf = Buffer.from(blobResp.data.content.replace(/\n/g, ''), 'base64');
+      } else {
+        fileBuf = Buffer.from(blobResp.data.content, 'utf8');
+      }
+    }
+    if (hasRange && fileBuf.byteLength <= 45 * 1024 * 1024) {
+      setCachedBlobBuffer(blobCacheKey, fileBuf);
+    }
   }
 
-  const blobResp = await githubFetch<{ content: string; encoding: string; size: number }>(
+  if (hasRange) {
+    const start = Math.max(0, Math.floor(range!.offset!));
+    const maxSlice = Math.min(2_100_000, Math.max(1, Math.floor(range!.length!)));
+    const end = Math.min(fileBuf.byteLength, start + maxSlice);
+    const slice = fileBuf.subarray(start, end);
+    return {
+      path: filePath,
+      sha: data.sha,
+      size: fileBuf.byteLength,
+      content: slice.toString('base64'),
+      encoding: 'base64',
+      offset: start,
+      length: slice.byteLength,
+      totalBytes: fileBuf.byteLength,
+    };
+  }
+
+  const content =
+    encoding === 'base64' ? fileBuf.toString('base64') : fileBuf.toString('utf8');
+  return { path: filePath, sha: data.sha, size: fileBuf.byteLength, content, encoding };
+}
+
+export async function uploadRepoBlobChunk(
+  accessToken: string,
+  params: {
+    owner: string;
+    repo: string;
+    chunkBase64: string;
+  },
+): Promise<{ chunkBlobSha: string; bytes: number }> {
+  const { owner, repo, chunkBase64 } = params;
+  assertValidOwnerRepo(owner, repo);
+
+  const cleanB64 = chunkBase64.replace(/\s+/g, '');
+  if (!cleanB64) {
+    throw new Error('Chunk payload is empty.');
+  }
+  if (cleanB64.length > MAX_CHUNK_BASE64_CHARS) {
+    throw new Error('Chunk exceeds maximum 2.8 MB base64 transfer cap.');
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64) || cleanB64.length % 4 !== 0) {
+    throw new Error('Invalid base64 chunk encoding.');
+  }
+
+  const buf = Buffer.from(cleanB64, 'base64');
+  const { data: blob } = await githubFetch<{ sha: string }>(
     accessToken,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(data.sha)}`,
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        content: cleanB64,
+        encoding: 'base64',
+      }),
+    },
   );
 
-  let content: string;
-  if (blobResp.data.encoding === 'base64') {
-    const cleanB64 = blobResp.data.content.replace(/\n/g, '');
-    content = encoding === 'base64' ? cleanB64 : Buffer.from(cleanB64, 'base64').toString('utf8');
-  } else {
-    content =
-      encoding === 'base64'
-        ? Buffer.from(blobResp.data.content, 'utf8').toString('base64')
-        : blobResp.data.content;
+  const tokenScope = hashTokenScope(accessToken);
+  setCachedBlobBuffer(`${tokenScope}:${owner}/${repo}:chunk:${blob.sha}`, buf);
+  return { chunkBlobSha: blob.sha, bytes: buf.byteLength };
+}
+
+async function assembleChunkedBlobBase64(
+  accessToken: string,
+  owner: string,
+  repo: string,
+  chunkBlobShas: string[],
+): Promise<string> {
+  if (chunkBlobShas.length === 0 || chunkBlobShas.length > MAX_CHUNKS_PER_FILE) {
+    throw new Error(`Invalid chunk count (must be 1..${MAX_CHUNKS_PER_FILE}).`);
+  }
+  for (const sha of chunkBlobShas) {
+    if (!GIT_SHA_REGEX.test(sha)) {
+      throw new Error('Invalid chunk blob SHA.');
+    }
   }
 
-  return { path: filePath, sha: data.sha, size: blobResp.data.size, content, encoding };
+  const tokenScope = hashTokenScope(accessToken);
+  const chunkBuffers = await Promise.all(
+    chunkBlobShas.map(async (sha) => {
+      const cached = getCachedBlobBuffer(`${tokenScope}:${owner}/${repo}:chunk:${sha}`);
+      if (cached) return cached;
+
+      const { data: blobResp } = await githubFetch<{ content: string; encoding: string }>(
+        accessToken,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(sha)}`,
+      );
+      if (blobResp.encoding === 'base64') {
+        return Buffer.from(blobResp.content.replace(/\s+/g, ''), 'base64');
+      }
+      return Buffer.from(blobResp.content, 'utf8');
+    }),
+  );
+
+  return Buffer.concat(chunkBuffers).toString('base64');
 }
 
 export async function createBranch(
@@ -453,7 +608,19 @@ export async function commitRepoChanges(
     action: c.action,
     content: typeof c.content === 'string' ? c.content : '',
     encoding: (c.encoding === 'base64' ? 'base64' : 'utf8') as 'utf8' | 'base64',
+    chunkBlobShas: Array.isArray(c.chunkBlobShas)
+      ? c.chunkBlobShas.map((s) => String(s).trim()).filter(Boolean)
+      : undefined,
   }));
+
+  async function resolveChangeBase64Body(change: (typeof sanitizedChanges)[number]): Promise<string> {
+    if (change.chunkBlobShas && change.chunkBlobShas.length > 0) {
+      return assembleChunkedBlobBase64(accessToken, owner, repo, change.chunkBlobShas);
+    }
+    return change.encoding === 'base64'
+      ? change.content.replace(/\s+/g, '')
+      : Buffer.from(change.content, 'utf8').toString('base64');
+  }
 
   let headSha: string | null = null;
   try {
@@ -471,14 +638,13 @@ export async function commitRepoChanges(
 
   let remainingChanges = sanitizedChanges;
   if (!headSha) {
-    const firstUpsert = sanitizedChanges.find((c) => c.action === 'upsert');
+    const firstUpsert =
+      sanitizedChanges.find((c) => c.action === 'upsert' && (!c.chunkBlobShas || c.chunkBlobShas.length === 0)) ||
+      sanitizedChanges.find((c) => c.action === 'upsert');
     if (!firstUpsert) {
       throw new Error('Cannot delete files from an empty repository.');
     }
-    const base64Body =
-      firstUpsert.encoding === 'base64'
-        ? firstUpsert.content.replace(/\s+/g, '')
-        : Buffer.from(firstUpsert.content, 'utf8').toString('base64');
+    const base64Body = await resolveChangeBase64Body(firstUpsert);
     const initResp = await githubFetch<{ commit: { sha: string; html_url: string } }>(
       accessToken,
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeRepoPath(firstUpsert.path)}`,
@@ -518,10 +684,7 @@ export async function commitRepoChanges(
           sha: null,
         };
       }
-      const base64Body =
-        change.encoding === 'base64'
-          ? change.content.replace(/\s+/g, '')
-          : Buffer.from(change.content, 'utf8').toString('base64');
+      const base64Body = await resolveChangeBase64Body(change);
       const { data: blob } = await githubFetch<{ sha: string }>(
         accessToken,
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs`,

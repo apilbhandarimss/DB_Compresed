@@ -143,7 +143,7 @@ const { items } = db.query({ chapter: 'Sets and logic', limit: 25 });
       'Enter your BANK_MASTER_KEY_B64 and click "Encrypt & Verify Decrypt (AES-256-GCM)".',
       'Once SHA-256 + AAD + decrypt verification passes, commit directly to GitHub or download bank.enc + manifest.json to push with git.',
     ],
-    tip: 'If bank.enc is over ~2.8 MB, download both files and run git add dist-bank && git commit && git push so serverless request size limits never block you.',
+    tip: 'Large encrypted banks (6 MB+) automatically upload in 1.8 MB Git blob chunks when pushing from the website, so serverless request limits never block you.',
     actionLabel: 'Inspect Session & Revocation',
     targetSection: 'security',
     icon: ShieldCheck,

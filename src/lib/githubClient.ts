@@ -56,6 +56,7 @@ export interface RepoChangeInput {
   action: 'upsert' | 'delete';
   content?: string;
   encoding?: 'utf8' | 'base64';
+  chunkBlobShas?: string[];
 }
 
 export interface SandboxDatabaseState {
@@ -117,6 +118,35 @@ export function createInitialSandboxState(): SandboxDatabaseState {
       },
     ],
   };
+}
+
+const BLOB_CHUNK_BASE64_CHARS = 2_400_000; // 1.8 MB raw binary (divisible by 3 bytes & 4 base64 chars)
+const READ_SLICE_BYTES = 1_800_000;
+const SINGLE_COMMIT_CHAR_CAP = 2_400_000;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function toCleanBase64(content: string, encoding: 'utf8' | 'base64' = 'utf8'): string {
+  if (encoding === 'base64') {
+    return content.replace(/\s+/g, '');
+  }
+  return bytesToBase64(new TextEncoder().encode(content));
 }
 
 async function parseApiJson<T>(resp: Response, fallbackError: string): Promise<T> {
@@ -233,13 +263,85 @@ export const githubClient = {
     branch: string,
     path: string,
     encoding: 'utf8' | 'base64' = 'utf8',
+    knownSizeBytes?: number,
   ): Promise<{ path: string; sha: string; size: number; content: string; encoding?: 'utf8' | 'base64' }> {
+    const readChunkedFile = async () => {
+      let offset = 0;
+      let totalBytes = Infinity;
+      let lastSha = '';
+      const chunks: Uint8Array[] = [];
+
+      while (offset < totalBytes) {
+        const qs = new URLSearchParams({
+          owner,
+          repo,
+          branch,
+          path,
+          encoding: 'base64',
+          offset: String(offset),
+          length: String(READ_SLICE_BYTES),
+        });
+        const resp = await fetch(`/api/github/file?${qs.toString()}`, {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await parseApiJson<{
+          path: string;
+          sha: string;
+          size: number;
+          content: string;
+          encoding?: 'utf8' | 'base64';
+          length?: number;
+          totalBytes?: number;
+          message?: string;
+        }>(resp, `Failed to read ${path}`);
+        if (!resp.ok) throw new Error(data.message || `Failed to read ${path}.`);
+
+        lastSha = data.sha;
+        totalBytes = data.totalBytes ?? data.size;
+        const sliceBytes = base64ToBytes(data.content);
+        chunks.push(sliceBytes);
+        const step = data.length ?? sliceBytes.byteLength;
+        if (step <= 0) break;
+        offset += step;
+      }
+
+      const full = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+      let pos = 0;
+      for (const c of chunks) {
+        full.set(c, pos);
+        pos += c.byteLength;
+      }
+
+      const content =
+        encoding === 'base64' ? bytesToBase64(full) : new TextDecoder().decode(full);
+      return {
+        path,
+        sha: lastSha,
+        size: full.byteLength,
+        content,
+        encoding,
+      };
+    };
+
+    if (knownSizeBytes && knownSizeBytes > 2_500_000) {
+      return readChunkedFile();
+    }
+
     const qs = new URLSearchParams({ owner, repo, branch, path });
     if (encoding === 'base64') qs.set('encoding', 'base64');
     const resp = await fetch(`/api/github/file?${qs.toString()}`, {
       credentials: 'include',
       cache: 'no-store',
     });
+    if (resp.status === 413 || resp.status === 500) {
+      // Retry via ranged chunk reads in case an unlisted large file exceeded serverless response cap
+      try {
+        return await readChunkedFile();
+      } catch {
+        // Fall through to surface the primary API error if ranged read also fails
+      }
+    }
     const data = await parseApiJson<{
       path: string;
       sha: string;
@@ -278,12 +380,78 @@ export const githubClient = {
     branch: string;
     message: string;
     changes: RepoChangeInput[];
+    onProgress?: (status: string) => void;
   }): Promise<{ commitSha: string; commitUrl: string; message: string; filesCommitted: number }> {
+    const { owner, repo, branch, message, changes, onProgress } = params;
+
+    const totalContentChars = changes.reduce(
+      (sum, c) => sum + (c.action === 'upsert' && c.content ? c.content.length : 0),
+      0,
+    );
+
+    let preparedChanges: RepoChangeInput[] = changes;
+    if (totalContentChars > SINGLE_COMMIT_CHAR_CAP) {
+      preparedChanges = [];
+      for (const change of changes) {
+        if (
+          change.action === 'upsert' &&
+          change.content &&
+          change.content.length > 1_800_000
+        ) {
+          const fullB64 = toCleanBase64(change.content, change.encoding || 'utf8');
+          const totalChunks = Math.ceil(fullB64.length / BLOB_CHUNK_BASE64_CHARS);
+          const chunkBlobShas: string[] = [];
+
+          for (let i = 0; i < totalChunks; i++) {
+            const chunkBase64 = fullB64.slice(
+              i * BLOB_CHUNK_BASE64_CHARS,
+              (i + 1) * BLOB_CHUNK_BASE64_CHARS,
+            );
+            onProgress?.(
+              `Uploading ${change.path} chunk ${i + 1}/${totalChunks} (${((chunkBase64.length * 0.75) / (1024 * 1024)).toFixed(1)} MB)...`,
+            );
+            const chunkResp = await fetch('/api/github/blob-chunk', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ owner, repo, chunkBase64 }),
+            });
+            const chunkData = await parseApiJson<{
+              chunkBlobSha?: string;
+              message?: string;
+            }>(chunkResp, `Failed uploading chunk ${i + 1}/${totalChunks} of ${change.path}`);
+            if (!chunkResp.ok || !chunkData.chunkBlobSha) {
+              throw new Error(
+                chunkData.message ||
+                  `Failed uploading chunk ${i + 1}/${totalChunks} of ${change.path}.`,
+              );
+            }
+            chunkBlobShas.push(chunkData.chunkBlobSha);
+          }
+
+          onProgress?.(`Assembling ${change.path} and finalizing Git commit...`);
+          preparedChanges.push({
+            path: change.path,
+            action: 'upsert',
+            chunkBlobShas,
+          });
+        } else {
+          preparedChanges.push(change);
+        }
+      }
+    }
+
     const resp = await fetch('/api/github/commit', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        owner,
+        repo,
+        branch,
+        message,
+        changes: preparedChanges,
+      }),
     });
     const data = await parseApiJson<{
       commitSha: string;

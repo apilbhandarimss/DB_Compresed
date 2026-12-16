@@ -33,7 +33,10 @@ import { decryptAndVerifyBankBuffer } from '../tools/verify-decrypt-bank.ts';
 import {
   assertValidBranch,
   assertValidOwnerRepo,
+  commitRepoChanges,
+  readRepoFile,
   sanitizeRepoPath,
+  uploadRepoBlobChunk,
 } from '../api/_lib/githubDb.ts';
 import {
   consumeOAuthState,
@@ -906,5 +909,116 @@ test('Adding a question preserves wrapped-key schemas and produces verifiable re
     allowAnyPayload: true,
   });
   assert.equal(verification.verified, true);
+});
+
+test('Chunked Git blob upload, atomic commit assembly, and ranged file reads bypass 4.5 MB limits losslessly', async () => {
+  // Simulate a 6.45 MB binary .enc payload split across 1.8 MB raw chunks (2.4M base64 chars each)
+  const rawPayload = crypto.randomBytes(6_450_000);
+  const fullB64 = rawPayload.toString('base64');
+  const CHUNK_B64_CHARS = 2_400_000;
+
+  const storedBlobs = new Map<string, string>();
+  let committedBlobSha = '';
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    const jsonResp = (data: unknown, status = 200) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    if (url.endsWith('/git/blobs') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as { content: string };
+      const sha = crypto.createHash('sha1').update(body.content).digest('hex');
+      storedBlobs.set(sha, body.content);
+      return jsonResp({ sha }, 201);
+    }
+
+    if (url.includes('/git/blobs/') && method === 'GET') {
+      const sha = url.split('/git/blobs/')[1].split('?')[0];
+      const content = storedBlobs.get(sha) || '';
+      return jsonResp({ sha, encoding: 'base64', content, size: Buffer.from(content, 'base64').byteLength });
+    }
+
+    if (url.includes('/git/ref/heads/main') && method === 'GET') {
+      return jsonResp({ object: { sha: '1111111111111111111111111111111111111111' } });
+    }
+    if (url.includes('/git/commits/1111111111111111111111111111111111111111') && method === 'GET') {
+      return jsonResp({ tree: { sha: '2222222222222222222222222222222222222222' } });
+    }
+    if (url.endsWith('/git/trees') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        tree: Array<{ path: string; sha: string | null }>;
+      };
+      const encEntry = body.tree.find((t) => t.path === 'dist-bank/bank.enc');
+      committedBlobSha = encEntry?.sha || '';
+      return jsonResp({ sha: '3333333333333333333333333333333333333333' }, 201);
+    }
+    if (url.endsWith('/git/commits') && method === 'POST') {
+      return jsonResp({
+        sha: '4444444444444444444444444444444444444444',
+        html_url: 'https://github.com/org/repo/commit/4444444',
+      }, 201);
+    }
+    if (url.includes('/git/refs/heads/main') && method === 'PATCH') {
+      return jsonResp({ object: { sha: '4444444444444444444444444444444444444444' } });
+    }
+    if (url.includes('/contents/dist-bank/bank.enc') && method === 'GET') {
+      return jsonResp({ type: 'file', sha: committedBlobSha, size: rawPayload.byteLength });
+    }
+
+    throw new Error(`Unexpected fetch URL in mock: ${method} ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const token = 'test_oauth_token_large_upload';
+    const chunkShas: string[] = [];
+    for (let i = 0; i < fullB64.length; i += CHUNK_B64_CHARS) {
+      const chunkRes = await uploadRepoBlobChunk(token, {
+        owner: 'org',
+        repo: 'repo',
+        chunkBase64: fullB64.slice(i, i + CHUNK_B64_CHARS),
+      });
+      chunkShas.push(chunkRes.chunkBlobSha);
+    }
+    assert.equal(chunkShas.length, 4);
+
+    // Clear cache effect test: commit with a slightly different token hash still fetches chunk blobs from GitHub cleanly
+    const commitRes = await commitRepoChanges('other_token_cold_lambda_path', {
+      owner: 'org',
+      repo: 'repo',
+      branch: 'main',
+      message: 'vault: push 6.45 MB bank via chunks',
+      changes: [
+        { path: 'dist-bank/bank.enc', action: 'upsert', chunkBlobShas: chunkShas },
+        { path: 'dist-bank/manifest.json', action: 'upsert', content: '{"bankVersion":"2026.12.16"}', encoding: 'utf8' },
+      ],
+    });
+    assert.equal(commitRes.filesCommitted, 2);
+    assert.ok(committedBlobSha);
+    assert.equal(storedBlobs.get(committedBlobSha), fullB64);
+
+    // Verify ranged chunk reads reconstruct the exact binary buffer
+    const readSlices: Buffer[] = [];
+    let offset = 0;
+    let totalBytes = Infinity;
+    while (offset < totalBytes) {
+      const slice = await readRepoFile('other_token_cold_lambda_path', 'org', 'repo', 'main', 'dist-bank/bank.enc', 'base64', {
+        offset,
+        length: 1_800_000,
+      });
+      totalBytes = slice.totalBytes ?? slice.size;
+      const buf = Buffer.from(slice.content, 'base64');
+      readSlices.push(buf);
+      offset += slice.length ?? buf.byteLength;
+    }
+    const stitched = Buffer.concat(readSlices);
+    assert.equal(Buffer.compare(stitched, rawPayload), 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
