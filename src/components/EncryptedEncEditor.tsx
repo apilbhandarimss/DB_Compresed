@@ -43,6 +43,7 @@ import {
   decryptLegacyEncryptedBank,
   encryptBankClientSide,
   parseLegacyEnvText,
+  resolveImmutableGitHubRawBaseUrl,
   verifyEncryptedBankRoundTrip,
   type EncryptedBankBundle,
   type RoundTripVerifyResult,
@@ -59,6 +60,7 @@ interface EncryptedEncEditorProps {
   mode: 'github' | 'sandbox';
   selectedRepo: { owner: string; repo: string } | null;
   activeBranch: string;
+  latestCommitSha?: string | null;
   repoFiles: RepoTreeItem[];
   fileContents: Record<string, string>;
   stagedChanges: Record<string, RepoChangeInput>;
@@ -130,6 +132,7 @@ export function EncryptedEncEditor({
   mode,
   selectedRepo,
   activeBranch,
+  latestCommitSha = null,
   repoFiles,
   fileContents,
   stagedChanges,
@@ -231,7 +234,7 @@ export function EncryptedEncEditor({
     setStatusMsg(null);
     setErrorMsg(null);
     setCommitMessage(`vault: update & verify ${encPath}`);
-  }, [encPath]);
+  }, [encPath, selectedRepo?.owner, selectedRepo?.repo, activeBranch]);
 
   useEffect(() => {
     setDirtyStats({ added: 0, edited: 0, deleted: 0 });
@@ -349,7 +352,7 @@ export function EncryptedEncEditor({
     }
 
     if (loadSource === 'url') {
-      const base = normalizeSourceBaseUrl(externalUrl);
+      const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(externalUrl));
       const manifestResp = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
       if (!manifestResp.ok) {
         throw new Error(`Failed to fetch manifest.json (HTTP ${manifestResp.status}).`);
@@ -386,50 +389,50 @@ export function EncryptedEncEditor({
     }
 
     if (mode === 'github' && selectedRepo) {
-      // For public repos or files > 2.5 MB, try raw.githubusercontent.com directly from browser first
-      // so Vercel's 4.5 MB serverless limit never blocks large .enc downloads!
-      const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
-
       if (!manifestText) {
-        try {
-          const r = await fetch(`${rawBase}/${manifestPath}`, { cache: 'no-store' });
-          if (r.ok) manifestText = await r.text();
-        } catch {
-          // Fall back to authenticated GitHub proxy API
-        }
-        if (!manifestText) {
-          const mf = await githubClient.readFile(
-            selectedRepo.owner,
-            selectedRepo.repo,
-            activeBranch,
-            manifestPath,
-            'utf8',
-          );
-          manifestText = mf.content;
-        }
+        const mf = await githubClient.readFile(
+          selectedRepo.owner,
+          selectedRepo.repo,
+          activeBranch,
+          manifestPath,
+          'utf8',
+        );
+        manifestText = mf.content;
       }
 
-      if (!cipherBytes) {
+      const parsedManifest = JSON.parse(manifestText) as BankManifest;
+
+      if (!cipherBytes && latestCommitSha) {
+        const immutableRawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(latestCommitSha)}/${encPath}`;
         try {
-          const r = await fetch(`${rawBase}/${encPath}`, { cache: 'no-store' });
+          const r = await fetch(immutableRawUrl, { cache: 'no-store' });
           if (r.ok) {
-            cipherBytes = new Uint8Array(await r.arrayBuffer());
+            const candidate = new Uint8Array(await r.arrayBuffer());
+            if (candidate.byteLength === parsedManifest.ciphertextBytes) {
+              cipherBytes = candidate;
+            }
           }
         } catch {
           // Fall back to authenticated GitHub proxy API
         }
-        if (!cipherBytes) {
-          const ef = await githubClient.readFile(
-            selectedRepo.owner,
-            selectedRepo.repo,
-            activeBranch,
-            encPath,
-            'base64',
-            selectedRepoFile?.size,
-          );
-          cipherBytes = base64ToUint8Array(ef.content);
-        }
       }
+
+      if (!cipherBytes) {
+        const ef = await githubClient.readFile(
+          selectedRepo.owner,
+          selectedRepo.repo,
+          activeBranch,
+          encPath,
+          'base64',
+          selectedRepoFile?.size,
+        );
+        cipherBytes = base64ToUint8Array(ef.content);
+      }
+
+      return {
+        cipherBytes,
+        manifest: parsedManifest,
+      };
     }
 
     if (!cipherBytes || !manifestText) {
@@ -473,7 +476,7 @@ export function EncryptedEncEditor({
         }
         rawJson = localManifestText;
       } else if (loadSource === 'url') {
-        const base = normalizeSourceBaseUrl(externalUrl);
+        const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(externalUrl));
         const resp = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
         if (!resp.ok) {
           throw new Error(`Failed to fetch manifest.json (HTTP ${resp.status}).`);
@@ -482,23 +485,14 @@ export function EncryptedEncEditor({
       } else {
         rawJson = stagedChanges[manifestPath]?.content ?? fileContents[manifestPath] ?? null;
         if (!rawJson && mode === 'github' && selectedRepo) {
-          const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
-          try {
-            const r = await fetch(`${rawBase}/${manifestPath}`, { cache: 'no-store' });
-            if (r.ok) rawJson = await r.text();
-          } catch {
-            // fallback to API
-          }
-          if (!rawJson) {
-            const mf = await githubClient.readFile(
-              selectedRepo.owner,
-              selectedRepo.repo,
-              activeBranch,
-              manifestPath,
-              'utf8',
-            );
-            rawJson = mf.content;
-          }
+          const mf = await githubClient.readFile(
+            selectedRepo.owner,
+            selectedRepo.repo,
+            activeBranch,
+            manifestPath,
+            'utf8',
+          );
+          rawJson = mf.content;
         }
       }
       if (!rawJson) {

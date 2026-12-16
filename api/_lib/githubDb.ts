@@ -143,6 +143,7 @@ async function githubFetch<T>(
 ): Promise<{ status: number; data: T }> {
   const resp = await fetch(`${GITHUB_API_BASE}${path}`, {
     ...init,
+    cache: 'no-store',
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${accessToken}`,

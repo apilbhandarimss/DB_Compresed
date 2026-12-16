@@ -119,6 +119,41 @@ export function normalizeLegacyBankUrl(rawUrl: string): string {
   return trimmed;
 }
 
+const RAW_BRANCH_CACHE_RE =
+  /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
+
+/**
+ * Resolves a branch-based raw.githubusercontent.com URL (which Fastly caches for 5 min
+ * per path and can serve stale manifest.json + new bank.enc together) to an immutable
+ * 40-char commit SHA URL via api.github.com. Falls back cleanly on offline/private repos.
+ */
+export async function resolveImmutableGitHubRawBaseUrl(baseUrl: string): Promise<string> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const m = RAW_BRANCH_CACHE_RE.exec(clean);
+  if (!m) return clean;
+  const [, owner, repo, ref, subPath] = m;
+  if (/^[a-fA-F0-9]{40}$/.test(ref)) {
+    return clean;
+  }
+  try {
+    const resp = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(ref)}`,
+      {
+        headers: { Accept: 'application/vnd.github.sha' },
+        cache: 'no-store',
+      },
+    );
+    if (!resp.ok) return clean;
+    const sha = (await resp.text()).trim();
+    if (/^[a-fA-F0-9]{40}$/.test(sha)) {
+      return `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${sha}${subPath ? `/${subPath}` : ''}`;
+    }
+  } catch {
+    // Offline, CORS, or private repo: fall back to original URL
+  }
+  return clean;
+}
+
 function unquoteEnvValue(rawVal: string): string {
   const trimmed = rawVal.trim();
   if (

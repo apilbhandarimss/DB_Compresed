@@ -21,6 +21,7 @@ import { normalizeSourceBaseUrl } from '../lib/bankManager.ts';
 import { githubClient, type RepoSummary, type RepoTreeItem } from '../lib/githubClient.ts';
 import {
   parseLegacyEnvText,
+  resolveImmutableGitHubRawBaseUrl,
   type EncryptedBankBundle,
   type RoundTripVerifyResult,
 } from '../lib/legacyBankExtractor.ts';
@@ -338,7 +339,7 @@ export function SqlConsoleView({
 
       if (targetPath === SQL_HOSTED_ENC_TARGET) {
         if (hostedSourceType === 'url') {
-          const base = normalizeSourceBaseUrl(hostedUrlInput);
+          const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(hostedUrlInput));
           const r = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
           if (!r.ok) throw new Error(`Failed to fetch manifest.json (HTTP ${r.status}).`);
           rawJson = await r.text();
@@ -355,7 +356,7 @@ export function SqlConsoleView({
           rawJson = mf.content;
         }
       } else if (targetPath === SQL_EXTERNAL_ENC_TARGET) {
-        const base = normalizeSourceBaseUrl(externalUrlInput);
+        const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(externalUrlInput));
         const r = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
         if (!r.ok) throw new Error(`Failed to fetch manifest.json (HTTP ${r.status}).`);
         rawJson = await r.text();
@@ -365,23 +366,14 @@ export function SqlConsoleView({
       } else {
         rawJson = stagedChanges[manifestPathInput]?.content ?? fileContents[manifestPathInput] ?? null;
         if (!rawJson && mode === 'github' && selectedRepo) {
-          const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
-          try {
-            const r = await fetch(`${rawBase}/${manifestPathInput}`, { cache: 'no-store' });
-            if (r.ok) rawJson = await r.text();
-          } catch {
-            // Fallback to API
-          }
-          if (!rawJson) {
-            const mf = await githubClient.readFile(
-              selectedRepo.owner,
-              selectedRepo.repo,
-              activeBranch,
-              manifestPathInput,
-              'utf8',
-            );
-            rawJson = mf.content;
-          }
+          const mf = await githubClient.readFile(
+            selectedRepo.owner,
+            selectedRepo.repo,
+            activeBranch,
+            manifestPathInput,
+            'utf8',
+          );
+          rawJson = mf.content;
         }
       }
 

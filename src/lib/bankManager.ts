@@ -24,6 +24,7 @@ import {
   BANK_CIPHER_ALGORITHM,
   buildBankAad,
 } from '../shared/crypto-constants.ts';
+import { resolveImmutableGitHubRawBaseUrl } from './legacyBankExtractor.ts';
 import {
   generateEphemeralEcdh,
   sha256Hex,
@@ -185,12 +186,12 @@ export class QuestionBankManager {
   }
 
   async fetchRemoteManifest(sourceBaseUrl: string): Promise<BankManifest> {
-    const base = normalizeSourceBaseUrl(sourceBaseUrl);
+    const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(sourceBaseUrl));
     const manifestUrl = `${base}/manifest.json`;
     let resp: Response;
     try {
       resp = await fetch(manifestUrl, {
-        cache: 'no-cache',
+        cache: 'no-store',
       });
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Network/CORS error';
@@ -279,7 +280,7 @@ export class QuestionBankManager {
     onProgress?: (progress: DownloadProgress) => void,
     onPhase?: (phase: CachePhase) => void,
   ): Promise<CachedBankRecord> {
-    const base = normalizeSourceBaseUrl(sourceBaseUrl);
+    const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(sourceBaseUrl));
     onPhase?.('checking');
 
     const existing = await getActiveCachedBank();

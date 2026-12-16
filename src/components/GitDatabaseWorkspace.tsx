@@ -51,6 +51,7 @@ import {
   base64ToUint8Array,
   decryptLegacyEncryptedBank,
   encryptBankClientSide,
+  resolveImmutableGitHubRawBaseUrl,
   verifyEncryptedBankRoundTrip,
 } from '../lib/legacyBankExtractor.ts';
 import {
@@ -759,7 +760,7 @@ export function GitDatabaseWorkspace({
       manifest = JSON.parse(localManifestText) as BankManifest;
       resolvedManifestPath = 'manifest.json';
     } else if (sourceKind === 'url') {
-      const base = normalizeSourceBaseUrl(externalUrl);
+      const base = await resolveImmutableGitHubRawBaseUrl(normalizeSourceBaseUrl(externalUrl));
       const manifestResp = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
       if (!manifestResp.ok) {
         throw new Error(`Failed to fetch manifest.json (HTTP ${manifestResp.status}).`);
@@ -787,51 +788,51 @@ export function GitDatabaseWorkspace({
       }
 
       if (mode === 'github' && selectedRepo) {
-        const rawBase = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(activeBranch)}`;
         if (!manifestText) {
+          const mf = await githubClient.readFile(
+            selectedRepo.owner,
+            selectedRepo.repo,
+            activeBranch,
+            manifestPath,
+            'utf8',
+          );
+          manifestText = mf.content;
+        }
+        const parsedManifest = JSON.parse(manifestText) as BankManifest;
+        const headSha = commits[0]?.sha;
+        if (!cipherBytes && headSha) {
+          const immutableRawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(selectedRepo.owner)}/${encodeURIComponent(selectedRepo.repo)}/${encodeURIComponent(headSha)}/${targetPath}`;
           try {
-            const r = await fetch(`${rawBase}/${manifestPath}`, { cache: 'no-store' });
-            if (r.ok) manifestText = await r.text();
+            const r = await fetch(immutableRawUrl, { cache: 'no-store' });
+            if (r.ok) {
+              const candidate = new Uint8Array(await r.arrayBuffer());
+              if (candidate.byteLength === parsedManifest.ciphertextBytes) {
+                cipherBytes = candidate;
+              }
+            }
           } catch {
             // Fallback to GitHub API
-          }
-          if (!manifestText) {
-            const mf = await githubClient.readFile(
-              selectedRepo.owner,
-              selectedRepo.repo,
-              activeBranch,
-              manifestPath,
-              'utf8',
-            );
-            manifestText = mf.content;
           }
         }
         if (!cipherBytes) {
-          try {
-            const r = await fetch(`${rawBase}/${targetPath}`, { cache: 'no-store' });
-            if (r.ok) cipherBytes = new Uint8Array(await r.arrayBuffer());
-          } catch {
-            // Fallback to GitHub API
-          }
-          if (!cipherBytes) {
-            const targetItem = repoFiles.find((rf) => rf.path === targetPath);
-            const ef = await githubClient.readFile(
-              selectedRepo.owner,
-              selectedRepo.repo,
-              activeBranch,
-              targetPath,
-              'base64',
-              targetItem?.size,
-            );
-            cipherBytes = base64ToUint8Array(ef.content);
-          }
+          const targetItem = repoFiles.find((rf) => rf.path === targetPath);
+          const ef = await githubClient.readFile(
+            selectedRepo.owner,
+            selectedRepo.repo,
+            activeBranch,
+            targetPath,
+            'base64',
+            targetItem?.size,
+          );
+          cipherBytes = base64ToUint8Array(ef.content);
         }
+        manifest = parsedManifest;
+      } else {
+        if (!cipherBytes || !manifestText) {
+          throw new Error(`Could not load ${targetPath} and ${manifestPath}.`);
+        }
+        manifest = JSON.parse(manifestText) as BankManifest;
       }
-
-      if (!cipherBytes || !manifestText) {
-        throw new Error(`Could not load ${targetPath} and ${manifestPath}.`);
-      }
-      manifest = JSON.parse(manifestText) as BankManifest;
     }
 
     const keyring = keyringJson.trim()
@@ -1216,6 +1217,11 @@ export function GitDatabaseWorkspace({
     if (mode === 'sandbox') {
       syncFromSandbox(sandbox, activeFilePath);
     } else if (selectedRepo) {
+      setFileContents((prev) => {
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      });
       void loadGitHubRepoTree(selectedRepo.owner, selectedRepo.repo, activeBranch);
     }
   }
@@ -1644,6 +1650,7 @@ export function GitDatabaseWorkspace({
                 mode={mode}
                 selectedRepo={selectedRepo}
                 activeBranch={activeBranch}
+                latestCommitSha={commits[0]?.sha || null}
                 repoFiles={repoFiles}
                 fileContents={fileContents}
                 stagedChanges={stagedChanges}

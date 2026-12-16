@@ -17,6 +17,7 @@ import {
   encryptBankClientSide,
   generateRandomMasterKeyB64,
   parseLegacyEnvText,
+  resolveImmutableGitHubRawBaseUrl,
   verifyEncryptedBankRoundTrip,
 } from '../src/lib/legacyBankExtractor.ts';
 import {
@@ -1017,6 +1018,31 @@ test('Chunked Git blob upload, atomic commit assembly, and ranged file reads byp
     }
     const stitched = Buffer.concat(readSlices);
     assert.equal(Buffer.compare(stitched, rawPayload), 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('resolveImmutableGitHubRawBaseUrl pins branch raw URLs to immutable commit SHA to prevent manifest/enc cache skew', async () => {
+  const origFetch = globalThis.fetch;
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  globalThis.fetch = (async () => new Response(`${sha}\n`, { status: 200 })) as typeof fetch;
+  try {
+    const pinned = await resolveImmutableGitHubRawBaseUrl(
+      'https://raw.githubusercontent.com/apilbhandarimss/DB_Compresed/main/dist-bank',
+    );
+    assert.equal(
+      pinned,
+      `https://raw.githubusercontent.com/apilbhandarimss/DB_Compresed/${sha}/dist-bank`,
+    );
+
+    const alreadyPinned = await resolveImmutableGitHubRawBaseUrl(
+      `https://raw.githubusercontent.com/apilbhandarimss/DB_Compresed/${sha}/dist-bank`,
+    );
+    assert.equal(
+      alreadyPinned,
+      `https://raw.githubusercontent.com/apilbhandarimss/DB_Compresed/${sha}/dist-bank`,
+    );
   } finally {
     globalThis.fetch = origFetch;
   }
