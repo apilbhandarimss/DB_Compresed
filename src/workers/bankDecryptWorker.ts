@@ -1,4 +1,9 @@
-import { normalizeBankPayload } from '../shared/bankNormalizer.ts';
+import {
+  detectRawSchemaMode,
+  normalizeBankPayload,
+  rebuildRawPayload,
+  type RawSchemaMode,
+} from '../shared/bankNormalizer.ts';
 import { buildBankAad } from '../shared/crypto-constants.ts';
 import type { BankManifest, QuestionRecord } from '../shared/types.ts';
 
@@ -29,12 +34,6 @@ export interface QueryResult {
   pageSize: number;
   totalPages: number;
 }
-
-type RawSchemaMode =
-  | { kind: 'array' }
-  | { kind: 'wrapped-questions'; meta: Record<string, unknown> }
-  | { kind: 'single-subject' }
-  | { kind: 'nested-exam-subject' };
 
 type WorkerInboundMessage =
   | {
@@ -72,52 +71,6 @@ let inMemoryRawPayload: unknown = null;
 let inMemorySchemaMode: RawSchemaMode = { kind: 'array' };
 let inMemoryQuestions: QuestionRecord[] = [];
 let inMemoryFacets: WorkerFacets | null = null;
-
-function detectRawSchemaMode(parsed: unknown): RawSchemaMode {
-  if (Array.isArray(parsed)) return { kind: 'array' };
-  if (parsed && typeof parsed === 'object') {
-    const root = parsed as Record<string, unknown>;
-    if (Array.isArray(root.questions)) {
-      const meta: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(root)) {
-        if (k !== 'questions') meta[k] = v;
-      }
-      return { kind: 'wrapped-questions', meta };
-    }
-    for (const val of Object.values(root)) {
-      if (Array.isArray(val)) return { kind: 'single-subject' };
-      if (val && typeof val === 'object' && !Array.isArray(val)) {
-        return { kind: 'nested-exam-subject' };
-      }
-    }
-  }
-  return { kind: 'array' };
-}
-
-function rebuildRawPayload(questions: QuestionRecord[], mode: RawSchemaMode): unknown {
-  if (mode.kind === 'array') return questions;
-  if (mode.kind === 'wrapped-questions') {
-    return { ...mode.meta, questions };
-  }
-  if (mode.kind === 'single-subject') {
-    const grouped: Record<string, QuestionRecord[]> = {};
-    for (const q of questions) {
-      const subj = String(q.subject || 'General');
-      if (!grouped[subj]) grouped[subj] = [];
-      grouped[subj].push(q);
-    }
-    return grouped;
-  }
-  const nested: Record<string, Record<string, QuestionRecord[]>> = {};
-  for (const q of questions) {
-    const ex = String(q.exam || 'general');
-    const subj = String(q.subject || 'General');
-    if (!nested[ex]) nested[ex] = {};
-    if (!nested[ex][subj]) nested[ex][subj] = [];
-    nested[ex][subj].push(q);
-  }
-  return nested;
-}
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);

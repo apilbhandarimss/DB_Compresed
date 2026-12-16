@@ -741,17 +741,26 @@ export function GitDatabaseWorkspace({
                     const f = e.target.files?.[0];
                     if (!f) return;
                     if (f.name.toLowerCase().endsWith('.enc')) {
-                      f.arrayBuffer().then((buf) => {
-                        const bytes = new Uint8Array(buf);
-                        let bin = '';
-                        for (let i = 0; i < bytes.length; i += 0x8000) {
-                          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-                        }
-                        const targetPath = `dist-bank/${f.name}`;
-                        handleUpdateFileContent(targetPath, btoa(bin), 'base64');
+                      const existingEnc = repoFiles.find((rf) => rf.format === 'enc');
+                      const targetPath = existingEnc?.path || `dist-bank/${f.name}`;
+                      if (f.size <= 2_800_000) {
+                        f.arrayBuffer().then((buf) => {
+                          const bytes = new Uint8Array(buf);
+                          let bin = '';
+                          for (let i = 0; i < bytes.length; i += 0x8000) {
+                            bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                          }
+                          handleUpdateFileContent(targetPath, btoa(bin), 'base64');
+                          setActiveFilePath(targetPath);
+                          setSubTab('tables');
+                        });
+                      } else {
                         setActiveFilePath(targetPath);
                         setSubTab('tables');
-                      });
+                        setBannerNotice(
+                          `${f.name} is ${(f.size / (1024 * 1024)).toFixed(1)} MB — use "Local .enc File (40 MB+)" in the .enc editor to load it along with manifest.json.`,
+                        );
+                      }
                     } else {
                       f.text().then((txt) => {
                         const targetPath = `tables/${f.name}`;
@@ -766,10 +775,23 @@ export function GitDatabaseWorkspace({
                 <button
                   type="button"
                   onClick={() => importInputRef.current?.click()}
-                  title="Import JSON/CSV file"
+                  title="Import JSON/CSV/SQL/.enc file"
                   className="rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
                 >
                   <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const existingEnc = repoFiles.find((rf) => rf.format === 'enc');
+                    setActiveFilePath(existingEnc?.path || 'dist-bank/bank.enc');
+                    setSubTab('tables');
+                  }}
+                  title="Open .enc Question Editor (Repo, URL, or Local 40MB+ file)"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100 whitespace-nowrap"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  .enc
                 </button>
                 <button
                   type="button"

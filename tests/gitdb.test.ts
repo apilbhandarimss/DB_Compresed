@@ -18,6 +18,7 @@ import {
   type SavedVaultDbProfile,
 } from '../src/lib/keychainVault.ts';
 import { executeSqlBatch, type SqlTableState } from '../src/lib/sqlEngine.ts';
+import { detectRawSchemaMode, rebuildRawPayload } from '../src/shared/bankNormalizer.ts';
 import { SAMPLE_QUESTION_BANK_PAYLOAD } from '../src/shared/sample-bank-data.ts';
 import { encryptBankBuffer } from '../tools/encrypt-bank.ts';
 import { decryptAndVerifyBankBuffer } from '../tools/verify-decrypt-bank.ts';
@@ -381,5 +382,96 @@ test('Direct .enc editor workflow decrypts, edits, re-encrypts, and verifies rou
     }),
   );
 });
+
+test('Nested .enc question workflow preserves exam/subject schema across add, edit options, delete, re-encrypt, and round-trip decrypt check', async () => {
+  const keyB64 = generateRandomMasterKeyB64();
+  const initialNested = {
+    ioe: {
+      mathematics: [
+        {
+          id: 'orig_math_1',
+          chapter_no: '1.0',
+          chapter: 'Algebra',
+          question: 'What is $2 + 2$?',
+          options: ['3', '4', '5', '6'],
+          answer: '4',
+        },
+        {
+          id: 'orig_math_delete',
+          chapter_no: '1.0',
+          chapter: 'Algebra',
+          question: 'To be deleted',
+          options: ['A', 'B'],
+        },
+      ],
+    },
+  };
+
+  const initialBundle = await encryptBankClientSide({
+    plaintextJsonText: JSON.stringify(initialNested),
+    masterKeyB64: keyB64,
+    bankVersion: '2026.12.16',
+    compression: 'gzip',
+  });
+
+  const decrypted = await decryptLegacyEncryptedBank({
+    manifest: initialBundle.manifest,
+    ciphertextBuffer: initialBundle.ciphertextBytes,
+    masterKeyB64: keyB64,
+  });
+
+  const schemaMode = detectRawSchemaMode(decrypted.rawPayload);
+  assert.equal(schemaMode.kind, 'nested-exam-subject');
+  assert.equal(decrypted.questions.length, 2);
+
+  // Add user-format question, edit options on orig_math_1, and delete orig_math_delete
+  const withoutDeleted = decrypted.questions.filter((q) => String(q.id) !== 'orig_math_delete');
+  const editedQuestions = withoutDeleted.map((q) =>
+    String(q.id) === 'orig_math_1'
+      ? { ...q, options: ['3', '4 (correct)', '5', '6'], answer: '4 (correct)' }
+      : q,
+  );
+  editedQuestions.unshift({
+    id: '3cef6a446e41',
+    exam: 'ioe',
+    subject: 'mathematics',
+    chapter_no: '1.1',
+    chapter: 'Sets and logic',
+    question:
+      'On the set $A = \\{1, 2, 3\\}$, the relation $R = \\{(1,1), (2,2), (3,3), (1,2), (2,1), (2,3), (3,2)\\}$ is',
+    options: [
+      'an equivalence relation',
+      'reflexive and transitive but not symmetric',
+      'reflexive and symmetric but not transitive',
+      'symmetric and transitive but not reflexive',
+    ],
+  });
+
+  const rebuilt = rebuildRawPayload(editedQuestions, schemaMode) as Record<
+    string,
+    Record<string, Array<Record<string, unknown>>>
+  >;
+  assert.ok(rebuilt.ioe?.mathematics);
+  assert.equal(rebuilt.ioe.mathematics.length, 2);
+  assert.equal(rebuilt.ioe.mathematics[0].id, '3cef6a446e41');
+  assert.deepEqual(rebuilt.ioe.mathematics[1].options, ['3', '4 (correct)', '5', '6']);
+
+  const rebuiltJson = JSON.stringify(rebuilt);
+  const reencrypted = await encryptBankClientSide({
+    plaintextJsonText: rebuiltJson,
+    masterKeyB64: keyB64,
+    bankVersion: '2026.12.16-rev1',
+    compression: 'gzip',
+  });
+
+  const verify = await verifyEncryptedBankRoundTrip({
+    bundle: reencrypted,
+    masterKeyB64: keyB64,
+    expectedPlaintextText: rebuiltJson,
+  });
+  assert.equal(verify.verified, true);
+  assert.equal(verify.questionCount, 2);
+});
+
 
 
